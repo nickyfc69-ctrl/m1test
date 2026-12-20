@@ -40,12 +40,13 @@ import {
 import { recordDailyProgress } from '../../lib/gameShop';
 import { ServerMatchPlay } from './ServerMatchPlay';
 import {
-  isGameSoundEnabled,
   playClickSound,
   playLoseSound,
   playVictoryFanfare,
-  setGameSoundEnabled,
+  playDrawSound,
+  playOpponentJoinedSound,
 } from '../../lib/gameSoundFx';
+import GameSoundToggle from './GameSoundToggle';
 
 /**
  * Tournament / Team 2v2 (เรียลไทม์ ห้องรหัส 6 หลัก) — server-authoritative
@@ -141,7 +142,6 @@ export function TournamentMode({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [soundOn, setSoundOn] = useState<boolean>(() => isGameSoundEnabled());
   /** matchId ที่ join บนเซิร์ฟเวอร์สำเร็จแล้ว */
   const [joinedMatchId, setJoinedMatchId] = useState<string | null>(null);
   const [joiningMatch, setJoiningMatch] = useState(false);
@@ -171,6 +171,13 @@ export function TournamentMode({
     [players, myUid]
   );
   const activePlayers = useMemo(() => players.filter((p) => !p.left), [players]);
+  const prevPlayerCountRef = useRef(0);
+  useEffect(() => {
+    if (room?.status === 'waiting' && activePlayers.length > prevPlayerCountRef.current && prevPlayerCountRef.current > 0) {
+      playOpponentJoinedSound();
+    }
+    prevPlayerCountRef.current = activePlayers.length;
+  }, [activePlayers.length, room?.status]);
 
   // ฟังเอกสารห้อง + รายชื่อผู้เล่น (presence) แบบเรียลไทม์
   useEffect(() => {
@@ -450,13 +457,6 @@ export function TournamentMode({
     }
   };
 
-  const toggleSound = () => {
-    const next = !soundOn;
-    setSoundOn(next);
-    setGameSoundEnabled(next);
-    if (next) playClickSound();
-  };
-
   /**
    * จบแมตช์ (จาก state เซิร์ฟเวอร์): เสียงผล + ภารกิจรายวันในเครื่อง
    * สถิติเซิร์ฟเวอร์บันทึกเอง client ไม่บันทึก
@@ -467,8 +467,10 @@ export function TournamentMode({
       if (matchState.status !== 'finished' || !myUid) return;
       if (settledMatchRef.current === matchState.matchId) return;
       settledMatchRef.current = matchState.matchId;
-      const won = matchState.result?.winnerUids.includes(myUid) ?? false;
-      if (won) playVictoryFanfare();
+      const winnerUids = matchState.result?.winnerUids ?? [];
+      const won = winnerUids.includes(myUid);
+      if (winnerUids.length > 1 && won) playDrawSound();
+      else if (won) playVictoryFanfare();
       else playLoseSound();
       try {
         recordDailyProgress(myUid, {
@@ -514,15 +516,7 @@ export function TournamentMode({
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleSound}
-              aria-label={soundOn ? 'ปิดเสียงเกม' : 'เปิดเสียงเกม'}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-700"
-            >
-              {soundOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-              {soundOn ? 'เสียงเปิด' : 'เสียงปิด'}
-            </button>
+            <GameSoundToggle />
             <button
               type="button"
               onClick={() => void leaveRoom()}

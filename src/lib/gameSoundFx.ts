@@ -4,6 +4,25 @@
  */
 
 const SOUND_PREF_KEY = 'smart_m1_game_sound_enabled_v1';
+const VOLUME_PREF_KEY = 'smart_m1_game_sound_volume_v1';
+export const GAME_SOUND_CHANGED_EVENT = 'smart-m1-game-sound-changed';
+const lastPlayedAt = new Map<string, number>();
+/** กันเสียงซ้ำรัว: คืน true ถ้าเล่นได้ */
+function throttle(key: string, minGapMs: number): boolean {
+  const now = Date.now();
+  if (now - (lastPlayedAt.get(key) ?? 0) < minGapMs) return false;
+  lastPlayedAt.set(key, now);
+  return true;
+}
+export function getGameSoundVolume(): number {
+  if (typeof window === 'undefined') return 0.8;
+  try { const v = Number(window.localStorage.getItem(VOLUME_PREF_KEY)); return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.8; } catch { return 0.8; }
+}
+export function setGameSoundVolume(v: number): void {
+  if (typeof window === 'undefined') return;
+  try { window.localStorage.setItem(VOLUME_PREF_KEY, String(Math.min(1, Math.max(0, v)))); } catch {}
+  window.dispatchEvent(new CustomEvent(GAME_SOUND_CHANGED_EVENT));
+}
 
 let sharedCtx: AudioContext | null = null;
 
@@ -40,11 +59,9 @@ export function isGameSoundEnabled(): boolean {
 
 export function setGameSoundEnabled(enabled: boolean): void {
   if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(SOUND_PREF_KEY, enabled ? 'true' : 'false');
-  } catch {
-    // ignore storage errors
-  }
+  try { window.localStorage.setItem(SOUND_PREF_KEY, enabled ? 'true' : 'false'); } catch {}
+  window.dispatchEvent(new CustomEvent(GAME_SOUND_CHANGED_EVENT));
+  if (enabled) getAudioContext(); // resume ใน user gesture
 }
 
 function playTone(
@@ -62,7 +79,7 @@ function playTone(
   osc.frequency.setValueAtTime(freq, now);
 
   gain.gain.setValueAtTime(0.0001, now);
-  gain.gain.exponentialRampToValueAtTime(gainPeak, now + 0.015);
+  gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, gainPeak * getGameSoundVolume()), now + 0.015);
   gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
 
   osc.connect(gain);
@@ -135,6 +152,7 @@ export function playVictoryFanfare(): void {
 
 /** Soft clock tick for final 10 seconds in Speed Blitz. */
 export function playTickUrgent(): void {
+  if (!throttle('tick', 700)) return;
   const ctx = getAudioContext();
   if (!ctx) return;
   playTone(ctx, 880, 0, 0.045, 'sine', 0.06);
@@ -205,8 +223,60 @@ export function playLoseSound(): void {
 
 /** Short UI blip for button taps and menu selection. */
 export function playClickSound(): void {
+  if (!throttle('click', 60)) return;
   const ctx = getAudioContext();
   if (!ctx) return;
   playTone(ctx, 660, 0, 0.05, 'triangle', 0.07);
   playTone(ctx, 880, 0.035, 0.06, 'sine', 0.055);
 }
+
+function playNoise(ctx: AudioContext, durationSec: number, gainPeak = 0.16, lowpassHz = 900): void {
+  const now = ctx.currentTime;
+  const buffer = ctx.createBuffer(1, Math.max(1, Math.floor(ctx.sampleRate * durationSec)), ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < data.length; i += 1) data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
+  const src = ctx.createBufferSource(); src.buffer = buffer;
+  const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = lowpassHz;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(gainPeak * getGameSoundVolume(), now);
+  gain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec);
+  src.connect(filter); filter.connect(gain); gain.connect(ctx.destination); src.start(now);
+}
+/** หมดเวลา: นาฬิกาปลุกสั้น ๆ */
+export function playTimeoutSound(): void { if (!throttle('timeout', 800)) return; const ctx = getAudioContext(); if (!ctx) return;
+  [880, 880, 1174.66].forEach((f, i) => playTone(ctx, f, i * 0.13, 0.11, 'square', 0.055)); }
+/** ตอบถูกต่อเนื่องตั้งแต่ 3 ข้อขึ้นไป */
+export function playStreakSound(streak = 3): void { if (!throttle('streak', 500)) return; const ctx = getAudioContext(); if (!ctx) return;
+  const base = 659.25 + Math.min(streak, 10) * 30;
+  [1, 1.25, 1.5, 2].forEach((m, i) => playTone(ctx, base * m, i * 0.06, 0.16, 'triangle', 0.1)); }
+/** เลเวลอัป */
+export function playLevelUpSound(): void { const ctx = getAudioContext(); if (!ctx) return;
+  [523.25, 659.25, 783.99, 1046.5, 1318.51].forEach((f, i) => playTone(ctx, f, i * 0.09, 0.24, 'triangle', 0.12)); }
+/** ซื้อของสำเร็จ: เครื่องคิดเงิน + เหรียญ */
+export function playPurchaseSound(): void { const ctx = getAudioContext(); if (!ctx) return;
+  playTone(ctx, 1567.98, 0, 0.08, 'sine', 0.1); playTone(ctx, 2093, 0.07, 0.16, 'sine', 0.09); playCoinCollect(); }
+/** ผู้เล่นโดนบอสโจมตี */
+export function playPlayerDamageSound(): void { if (!throttle('damage', 400)) return; const ctx = getAudioContext(); if (!ctx) return;
+  playNoise(ctx, 0.16, 0.1, 700); playTone(ctx, 196, 0, 0.2, 'sawtooth', 0.08); playTone(ctx, 146.83, 0.1, 0.24, 'sawtooth', 0.07); }
+/** ระเบิดทำงาน */
+export function playExplosionSound(): void { if (!throttle('explosion', 1000)) return; const ctx = getAudioContext(); if (!ctx) return;
+  playNoise(ctx, 0.7, 0.22, 500); playTone(ctx, 65.41, 0, 0.6, 'sine', 0.18); }
+/** กู้ระเบิดสำเร็จ */
+export function playDefuseSuccessSound(): void { const ctx = getAudioContext(); if (!ctx) return;
+  [783.99, 987.77, 1174.66].forEach((f, i) => playTone(ctx, f, i * 0.1, 0.2, 'sine', 0.11)); window.setTimeout(playVictoryFanfare, 320); }
+/** กู้ระเบิดพลาด/ตัดสายผิด */
+export function playDefuseFailSound(): void { const ctx = getAudioContext(); if (!ctx) return;
+  playTone(ctx, 440, 0, 0.12, 'square', 0.06); playTone(ctx, 349.23, 0.12, 0.16, 'square', 0.06); playExplosionSound(); }
+/** เริ่มแมตช์/รอบใหม่ */
+export function playMatchStartSound(): void { if (!throttle('matchStart', 1000)) return; const ctx = getAudioContext(); if (!ctx) return;
+  [392, 523.25, 659.25].forEach((f, i) => playTone(ctx, f, i * 0.11, 0.16, 'triangle', 0.11));
+  playTone(ctx, 783.99, 0.36, 0.3, 'triangle', 0.13); }
+/** เสมอ */
+export function playDrawSound(): void { const ctx = getAudioContext(); if (!ctx) return;
+  playTone(ctx, 523.25, 0, 0.2, 'triangle', 0.1); playTone(ctx, 523.25, 0.22, 0.32, 'triangle', 0.1); }
+/** คู่แข่ง/เพื่อนเข้าห้อง */
+export function playOpponentJoinedSound(): void { if (!throttle('joined', 1000)) return; const ctx = getAudioContext(); if (!ctx) return;
+  playTone(ctx, 659.25, 0, 0.1, 'sine', 0.1); playTone(ctx, 987.77, 0.09, 0.18, 'sine', 0.1); }
+/** เปลี่ยนข้อ/รอบ */
+export function playRoundChangeSound(): void { if (!throttle('round', 600)) return; const ctx = getAudioContext(); if (!ctx) return;
+  playTone(ctx, 587.33, 0, 0.07, 'triangle', 0.07); playTone(ctx, 880, 0.06, 0.1, 'sine', 0.07); }

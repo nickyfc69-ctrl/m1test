@@ -45,12 +45,13 @@ import type {
 import { recordDailyProgress } from '../../lib/gameShop';
 import { ServerMatchPlay } from './ServerMatchPlay';
 import {
-  isGameSoundEnabled,
   playClickSound,
   playLoseSound,
   playVictoryFanfare,
-  setGameSoundEnabled,
+  playDrawSound,
+  playOpponentJoinedSound,
 } from '../../lib/gameSoundFx';
+import GameSoundToggle from './GameSoundToggle';
 
 /**
  * PvP Battle (เรียลไทม์ 1v1 ห้องรหัส 6 หลัก) — server-authoritative
@@ -106,7 +107,6 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
   const [selectedSubject, setSelectedSubject] = useState<PvpSubject>('all');
   const [leaderboard, setLeaderboard] = useState<PvpLeaderboardEntry[]>([]);
   const [leaderboardLoading, setLeaderboardLoading] = useState(false);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => isGameSoundEnabled());
   /** matchId ที่แขก join บนเซิร์ฟเวอร์สำเร็จแล้ว */
   const [joinedMatchId, setJoinedMatchId] = useState<string | null>(null);
   const [joiningMatch, setJoiningMatch] = useState(false);
@@ -124,6 +124,11 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
   const isHost = Boolean(room && myUid && room.hostUid === myUid);
   const opponentName = room ? (isHost ? room.guestName : room.hostName) : null;
   const userId = myUid ?? 'guest';
+  const prevOpponentRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (opponentName && prevOpponentRef.current !== opponentName && room?.status === 'waiting') playOpponentJoinedSound();
+    prevOpponentRef.current = opponentName;
+  }, [opponentName, room?.status]);
 
   // กระดานอันดับจากเซิร์ฟเวอร์บนหน้าแรก PvP
   useEffect(() => {
@@ -403,8 +408,9 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
       settledMatchRef.current = matchState.matchId;
       const won = matchState.result?.winnerUids.includes(matchState.me.uid) ?? false;
       const draw = (matchState.result?.winnerUids.length ?? 0) > 1;
-      if (won && !draw) playVictoryFanfare();
-      else if (!won) playLoseSound();
+      if (draw) playDrawSound();
+      else if (won) { playVictoryFanfare(); }
+      else playLoseSound();
       try {
         recordDailyProgress(userId, {
           matches: 1,
@@ -424,12 +430,6 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
     [roomCode, room, myUid, userId]
   );
 
-  const toggleSound = () => {
-    const next = !soundEnabled;
-    setGameSoundEnabled(next);
-    setSoundEnabled(next);
-    if (next) playClickSound();
-  };
 
   const leaderboardPanel = (
     <div className="rounded-2xl border border-slate-200 bg-white p-5">
@@ -505,15 +505,7 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleSound}
-              aria-label={soundEnabled ? 'ปิดเสียงเกม' : 'เปิดเสียงเกม'}
-              title={soundEnabled ? 'ปิดเสียงเกม' : 'เปิดเสียงเกม'}
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-700 bg-slate-800 px-2 py-2 text-slate-200 transition-colors hover:bg-slate-700"
-            >
-              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-            </button>
+            <GameSoundToggle />
             <button
               type="button"
               onClick={() => void leaveRoom()}

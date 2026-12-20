@@ -33,6 +33,7 @@ import {
   playClickSound,
   playCoinCollect,
   playLoseSound,
+  playDrawSound,
   playVictoryFanfare,
 } from '../../lib/gameSoundFx';
 
@@ -205,7 +206,7 @@ export function AiBossDuel({
       } else if (!draw) {
         playLoseSound();
       } else {
-        playClickSound();
+        playDrawSound();
       }
     },
     [difficulty.rewardCoins, userId]
