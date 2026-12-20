@@ -1,5 +1,11 @@
 import { GradeLevel, SubjectKey } from '../types/exam';
 import { getBangkokDateKey } from './dateUtils';
+import {
+  BOSS_ONET_IMAGE,
+  PET_COMPANION_IMAGE,
+  PET_KNIGHT_IMAGE,
+  PET_SAGE_IMAGE,
+} from './generatedGameImages';
 
 export type PetAccessoryId =
   | 'scholar_cap'
@@ -123,9 +129,9 @@ export interface ArenaBadgeDef {
   conditionCheck: (profile: GameArenaProfile) => boolean;
 }
 
-export const PET_IMAGE_SRC = '/src/assets/images/arena_pet_companion_1797720608265.jpg';
-export const PET_KNIGHT_IMAGE_SRC = '/src/assets/images/pet_scholar_knight_1797745727958.jpg';
-export const PET_SAGE_IMAGE_SRC = '/src/assets/images/pet_grand_sage_1797745726978.jpg';
+export const PET_IMAGE_SRC = PET_COMPANION_IMAGE;
+export const PET_KNIGHT_IMAGE_SRC = PET_KNIGHT_IMAGE;
+export const PET_SAGE_IMAGE_SRC = PET_SAGE_IMAGE;
 export const TOWER_FORTRESS_IMAGE_SRC = '/src/assets/images/arena_tower_fortress_1797745724896.jpg';
 export const TREASURE_CHEST_IMAGE_SRC = '/src/assets/images/arena_treasure_chest_1797745726672.jpg';
 export const BOMB_DEFUSAL_IMAGE_SRC = '/src/assets/images/bomb_defusal_arena_1797748067509.jpg';
@@ -173,7 +179,7 @@ export const ARENA_BOSSES: ArenaBossConfig[] = [
     rewardXp: 180,
     accentHex: '#D97706',
     badgeColorClass: 'text-amber-700',
-    imageSrc: '/src/assets/images/arena_boss_onet_1797720606114.jpg',
+    imageSrc: BOSS_ONET_IMAGE,
     emblemType: 'owl',
     tauntIntro: 'มาวัดฝีมือ O-NET ป.6 ครบ 4 วิชากับข้ากันเถอะ!',
     tauntVictory: 'ยอดเยี่ยมมาก! เจ้าพิชิตคลัง O-NET ป.6 ได้อย่างสง่างาม!',
