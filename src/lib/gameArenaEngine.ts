@@ -622,6 +622,10 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
     const merged: GameArenaProfile = {
       ...base,
       ...parsed,
+      // กันยอดเฟ้อจากโหมดฝึกยุคเก่าแสดงผล (Lv.97/13,930): เพดานแสดงผลในเครื่อง
+      // ยอดจริงมาจากเซิร์ฟเวอร์และ sync ทับค่านี้เสมอ
+      coins: Math.max(0, Math.min(1000, Math.floor(Number(parsed.coins) || 0))),
+      xp: Math.max(0, Math.min(1500, Math.floor(Number(parsed.xp) || 0))),
       petAffection: typeof parsed.petAffection === 'number' ? Math.max(0, Math.min(100, parsed.petAffection)) : base.petAffection,
       petXpBoostRuns: typeof parsed.petXpBoostRuns === 'number' ? Math.max(0, parsed.petXpBoostRuns) : 0,
       bestTowerFloor: typeof parsed.bestTowerFloor === 'number' ? Math.max(0, parsed.bestTowerFloor) : 0,
@@ -650,6 +654,8 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
 export function saveArenaProfile(userId: string, profile: GameArenaProfile): GameArenaProfile {
   const synced = syncBadges({
     ...profile,
+    coins: Math.max(0, Math.min(1000, Math.floor(Number(profile.coins) || 0))),
+    xp: Math.max(0, Math.min(1500, Math.floor(Number(profile.xp) || 0))),
     updatedAt: new Date().toISOString(),
   });
   if (typeof window !== 'undefined') {

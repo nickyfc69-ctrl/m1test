@@ -182,8 +182,8 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
     const { score: finalScore, pairsMatched: finalPairs, wavesCleared: finalWaves, maxCombo: finalMaxCombo } =
       metricsRef.current;
 
-    const coinsEarned = Math.max(15, Math.round(finalScore * 0.35) + finalWaves * 15);
-    const xpEarned = Math.max(20, Math.round(finalScore * 0.45) + finalPairs * 4);
+    const coinsEarned = 0; // โหมดฝึกซ้อม
+    const xpEarned = 0;
 
     if (finalPairs >= 4) {
       playVictoryFanfare();
@@ -350,7 +350,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
             <div>
               <div className="text-xs text-slate-500">รางวัลรอบนี้</div>
               <div className="mt-1 font-mono text-sm font-bold text-amber-700 tabular-nums">
-                +{finalResult.coinsEarned} เหรียญ · +{finalResult.xpEarned} XP
+                โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP
               </div>
             </div>
           </div>

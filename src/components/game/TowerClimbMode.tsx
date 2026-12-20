@@ -250,10 +250,8 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         }
       }
 
-      const coinsEarned = opts.cashedOut
-        ? Math.max(25, Math.round(opts.finalVaultCoins * opts.finalMultiplier))
-        : Math.max(15, Math.round(opts.finalVaultCoins * 0.65));
-      const xpEarned = Math.max(20, opts.finalVaultXp + opts.finalFloorsCleared * 8);
+      const coinsEarned = 0; // โหมดฝึกซ้อม
+      const xpEarned = 0;
 
       if (opts.cashedOut || opts.finalFloorsCleared >= 5) {
         playVictoryFanfare();
@@ -625,7 +623,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
             <div>
               <div className="text-xs text-slate-500">รางวัลสุทธิ</div>
               <div className="mt-1 font-mono text-sm font-bold text-amber-700 tabular-nums">
-                +{summary.coinsEarned} เหรียญ · +{summary.xpEarned} XP
+                โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP
               </div>
             </div>
           </div>

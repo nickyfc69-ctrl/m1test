@@ -140,6 +140,7 @@ service cloud.firestore {
         isValidId(data.ownerUid) &&
         data.ownerUid == studentUid &&
         data.profile is map &&
+        !data.profile.keys().hasAny(['coins', 'xp', 'level', 'arenaCoins', 'arenaXp']) &&
         data.activeSessions is list && data.activeSessions.size() <= 20 &&
         (data.activeSessions.size() == 0 || data.activeSessions[0] is map) &&
         data.wrongBook is map &&
