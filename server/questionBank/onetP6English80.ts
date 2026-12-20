@@ -882,7 +882,7 @@ const RAW_ONET_P6_ENGLISH_80: readonly RawOnetItem[] = [
     ['1 teaspoon', '2 teaspoons', '3 teaspoons', '6 teaspoons'],
     2,
     'เด็กอายุ 11 ปีอยู่ในช่วง 6–12 ปี กินครั้งละ 1 ช้อนชา วันละ 3 ครั้ง (after meals, 3 times a day) รวมวันละ 3 ช้อนชา',
-    '1 teaspoon × 3 times a day = 3 teaspoons',
+    'นำจำนวนช้อนชาต่อครั้งคูณด้วยจำนวนครั้งที่รับประทานต่อวัน',
     50,
   ],
   [

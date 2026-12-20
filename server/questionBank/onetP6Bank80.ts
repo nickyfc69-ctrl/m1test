@@ -2051,7 +2051,7 @@ export const ONET_P6_BANK_80: ProtectedQuestion[] = [
     correctIndex: 0,
     explanation:
       'ประโยคหลังระบุว่าอนุญาตเฉพาะนาฬิกาเข็มธรรมดา ดังนั้นต้องใช้ "must not" (ห้ามเด็ดขาด) สำหรับการนำ Smartwatch เข้าห้องสอบ',
-    hint: 'กฎห้ามเด็ดขาดในภาษาอังกฤษใช้ must not',
+    hint: 'กฎห้ามเด็ดขาดในภาษาอังกฤษใช้กริยาช่วยแสดงความจำเป็นตามด้วย not',
     recommendedSeconds: 45,
     active: true,
     illustration_type: 'none',
