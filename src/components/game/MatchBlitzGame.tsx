@@ -62,12 +62,41 @@ function shuffleArray<T>(items: T[]): T[] {
   return arr;
 }
 
-function dealWaveCards(deck: MatchDeckConfig, usedIds: Set<string>): { cards: BoardCard[]; nextUsed: Set<string> } {
+const MATCH_SEEN_KEY = 'smart-m1-match-seen-v1';
+
+function loadSeenPairIds(deckId: string): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(MATCH_SEEN_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    return new Set(Array.isArray(parsed[deckId]) ? parsed[deckId] : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveSeenPairIds(deckId: string, ids: Set<string>): void {
+  try {
+    const raw = window.localStorage.getItem(MATCH_SEEN_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
+    parsed[deckId] = Array.from(ids);
+    window.localStorage.setItem(MATCH_SEEN_KEY, JSON.stringify(parsed));
+  } catch {
+    // storage unavailable: in-run no-repeat still applies
+  }
+}
+
+function dealWaveCards(deck: MatchDeckConfig, usedIds: Set<string>): { cards: BoardCard[]; nextUsed: Set<string>; cycleReset: boolean } {
   let pool = deck.pairs.filter((p) => !usedIds.has(p.id));
   let nextUsed = new Set(usedIds);
+  let cycleReset = false;
   if (pool.length < PAIRS_PER_WAVE) {
-    pool = [...deck.pairs];
-    nextUsed = new Set<string>();
+    // Deck exhausted (across games too): new cycle, but keep the most
+    // recent wave excluded so pairs do not repeat immediately.
+    cycleReset = usedIds.size > 0;
+    const recent = Array.from(usedIds).slice(-PAIRS_PER_WAVE);
+    pool = deck.pairs.filter((p) => !recent.includes(p.id));
+    if (pool.length < PAIRS_PER_WAVE) pool = [...deck.pairs];
+    nextUsed = new Set<string>(recent);
   }
   const chosen: MatchPairCard[] = shuffleArray(pool).slice(0, PAIRS_PER_WAVE);
   chosen.forEach((p) => nextUsed.add(p.id));
@@ -93,6 +122,7 @@ function dealWaveCards(deck: MatchDeckConfig, usedIds: Set<string>): { cards: Bo
   return {
     cards: shuffleArray([...leftCards, ...rightCards]),
     nextUsed,
+    cycleReset,
   };
 }
 
@@ -148,9 +178,10 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
     (targetDeck: MatchDeckConfig) => {
       clearTimers();
       finishedRef.current = false;
-      usedPairIdsRef.current = new Set();
+      usedPairIdsRef.current = loadSeenPairIds(targetDeck.id);
       const firstWave = dealWaveCards(targetDeck, usedPairIdsRef.current);
       usedPairIdsRef.current = firstWave.nextUsed;
+      saveSeenPairIds(targetDeck.id, firstWave.nextUsed);
       setCards(firstWave.cards);
       setSelectedUid(null);
       setWrongPairUids([]);
@@ -287,6 +318,10 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
         waveTimerRef.current = window.setTimeout(() => {
           const nextWave = dealWaveCards(deck, usedPairIdsRef.current);
           usedPairIdsRef.current = nextWave.nextUsed;
+          saveSeenPairIds(deck.id, nextWave.nextUsed);
+          if (nextWave.cycleReset) {
+            setBannerNote('เล่นครบทุกคู่ในเด็คนี้แล้ว! เริ่มรอบใหม่โดยเว้นคู่ที่เพิ่งเล่น');
+          }
           setCards(nextWave.cards);
           setFlashSuccessUids([]);
         }, 340);

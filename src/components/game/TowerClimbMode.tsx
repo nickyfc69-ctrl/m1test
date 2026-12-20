@@ -25,7 +25,6 @@ import {
   saveSecureExamAnswer,
   submitSecureExamSession,
 } from '../../lib/secureExamClient';
-import { OFFLINE_PRACTICE_POOL } from '../../data/offlinePracticePool';
 import { CHOICE_LABELS, GradeLevel, Question, SubjectKey } from '../../types/exam';
 import { PowerUpKey, TOWER_FORTRESS_IMAGE_SRC } from '../../lib/gameArenaEngine';
 import {
@@ -91,15 +90,6 @@ function getFloorZoneInfo(floor: number): { zoneTh: string; tierLabel: string; i
   return { zoneTh: 'ยอดปราสาทสอบเข้า ม.1', tierLabel: 'ระดับเซียน', isMiniBoss };
 }
 
-function getFallbackTowerQuestions(filter: TowerSubjectFilter): Question[] {
-  const pool = OFFLINE_PRACTICE_POOL.filter((q) => {
-    if (filter === 'onet') return ['math', 'thai', 'science', 'english'].includes(q.subject);
-    if (filter !== 'all' && q.subject !== filter) return false;
-    return true;
-  });
-  const base = pool.length >= 10 ? pool : OFFLINE_PRACTICE_POOL;
-  return [...base].sort(() => Math.random() - 0.5).slice(0, 24);
-}
 
 export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
   currentGrade,
@@ -111,7 +101,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
   onFinish,
   onExit,
 }) => {
-  const [phase, setPhase] = useState<'LOADING' | 'PLAYING' | 'MILESTONE_CHOICE' | 'SUMMARY'>('LOADING');
+  const [phase, setPhase] = useState<'LOADING' | 'PLAYING' | 'MILESTONE_CHOICE' | 'SUMMARY' | 'ERROR'>('LOADING');
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [isOfflineRun, setIsOfflineRun] = useState<boolean>(false);
   const [questions, setQuestions] = useState<Question[]>([]);
@@ -134,6 +124,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
   const [submittingAnswer, setSubmittingAnswer] = useState<boolean>(false);
   const [bannerImgFailed, setBannerImgFailed] = useState<boolean>(false);
   const [summary, setSummary] = useState<TowerRunSummary | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const runStartMsRef = useRef<number>(Date.now());
   const questionStartMsRef = useRef<number>(Date.now());
@@ -171,12 +162,12 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         offline: false,
         nextQuestions: mcqOnly,
       };
-    } catch {
-      return {
-        nextSessionId: null,
-        offline: true,
-        nextQuestions: getFallbackTowerQuestions(subjectFilter),
-      };
+    } catch (err) {
+      // No tiny offline fallback pool (6 items repeated endlessly):
+      // surface the error and let the player retry from the main bank.
+      throw err instanceof Error
+        ? err
+        : new Error('โหลดคำถามจากคลังข้อสอบหลักไม่สำเร็จ กรุณาลองใหม่');
     }
   }, [currentGrade, subjectFilter]);
 
@@ -203,13 +194,21 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     questionStartMsRef.current = Date.now();
     setQuestionElapsedSec(0);
 
-    const wave = await fetchTowerWave();
-    setSessionId(wave.nextSessionId);
-    setIsOfflineRun(wave.offline);
-    setQuestions(wave.nextQuestions);
-    playPowerUpSound();
-    playMatchStartSound();
-    setPhase('PLAYING');
+    try {
+      const wave = await fetchTowerWave();
+      setSessionId(wave.nextSessionId);
+      setIsOfflineRun(wave.offline);
+      setQuestions(wave.nextQuestions);
+      setLoadError(null);
+      playPowerUpSound();
+      playMatchStartSound();
+      setPhase('PLAYING');
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : 'โหลดคำถามจากคลังข้อสอบหลักไม่สำเร็จ'
+      );
+      setPhase('ERROR');
+    }
   }, [fetchTowerWave]);
 
   useEffect(() => {
@@ -401,11 +400,26 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     setShowHint(false);
 
     if (nextIdx >= questions.length) {
-      const wave = await fetchTowerWave();
-      setSessionId(wave.nextSessionId);
-      setIsOfflineRun(wave.offline);
-      setQuestions(wave.nextQuestions);
-      setCurrentIdx(0);
+      try {
+        const wave = await fetchTowerWave();
+        setSessionId(wave.nextSessionId);
+        setIsOfflineRun(wave.offline);
+        setQuestions(wave.nextQuestions);
+        setCurrentIdx(0);
+      } catch {
+        setBannerText('โหลดคำถามชุดถัดไปไม่สำเร็จ จบรอบหอคอยรอบนี้ก่อนนะ ลองเล่นใหม่อีกครั้ง');
+        await completeTowerRun({
+          cashedOut: true,
+          finalFloorsCleared: floorsCleared,
+          finalCorrect: correctCount,
+          finalTotal: totalAnswered,
+          finalMaxCombo: maxCombo,
+          finalVaultCoins: vaultCoins,
+          finalVaultXp: vaultXp,
+          finalMultiplier: multiplier,
+        });
+        return;
+      }
     } else {
       setCurrentIdx(nextIdx);
     }
@@ -467,6 +481,33 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     playPowerUpSound();
     setShowHint(true);
   };
+
+  if (phase === 'ERROR') {
+    return (
+      <div className="mx-auto max-w-2xl rounded-2xl border border-rose-200 bg-rose-50 p-8 text-center">
+        <div className="text-base font-bold text-rose-800">โหลดคำถามหอคอยไม่สำเร็จ</div>
+        <p className="mt-2 text-sm text-rose-700">
+          {loadError ?? 'เชื่อมต่อคลังข้อสอบหลักไม่สำเร็จ กรุณาลองใหม่'}
+        </p>
+        <div className="mt-5 flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => void loadTowerSession()}
+            className="min-h-[44px] rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            ลองโหลดใหม่
+          </button>
+          <button
+            type="button"
+            onClick={onExit}
+            className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+          >
+            กลับหน้าลานเกม
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (phase === 'LOADING') {
     return (

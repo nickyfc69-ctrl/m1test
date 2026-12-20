@@ -46,7 +46,6 @@ import {
   saveSecureExamAnswer,
   submitSecureExamSession,
 } from '../lib/secureExamClient';
-import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
 import {
   ARENA_BADGES,
   ARENA_BOSSES,
@@ -675,18 +674,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     return () => stopBlitzTimer();
   }, [phase, stopBlitzTimer, finishSpeedBlitz]);
 
-  const buildOfflineFallbackQuestions = useCallback(
-    (subject: SubjectKey | 'all', count: number): Question[] => {
-      const filtered =
-        subject === 'all'
-          ? OFFLINE_PRACTICE_POOL
-          : OFFLINE_PRACTICE_POOL.filter((q) => q.subject === subject);
-      const pool = filtered.length >= 4 ? filtered : OFFLINE_PRACTICE_POOL;
-      const shuffled = [...pool].sort(() => Math.random() - 0.5);
-      return shuffled.slice(0, Math.min(count, shuffled.length));
-    },
-    []
-  );
 
   const startBossBattle = useCallback(
     async (boss: ArenaBossConfig) => {
@@ -729,13 +716,17 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         setQuestions(mcqOnly);
         playPowerUpSound();
         playMatchStartSound(); setPhase('BOSS_BATTLE');
-      } catch {
-        const fallback = buildOfflineFallbackQuestions(boss.subject, boss.questionCount);
+      } catch (err) {
+        // No tiny offline fallback pool (6 items repeated): stay in the
+        // arena with a clear error so the player can retry the main bank.
         setSessionId(null);
-        setIsOfflineRun(true);
-        setQuestions(fallback);
-        playPowerUpSound();
-        playMatchStartSound(); setPhase('BOSS_BATTLE');
+        setIsOfflineRun(false);
+        setQuestions([]);
+        setLoadError(
+          err instanceof Error
+            ? `โหลดคำถามบอสจากคลังข้อสอบหลักไม่สำเร็จ: ${err.message}`
+            : 'โหลดคำถามบอสจากคลังข้อสอบหลักไม่สำเร็จ กรุณาลองใหม่'
+        );
       } finally {
         setLoadingRun(false);
         void logUserActivityEvent({
@@ -757,7 +748,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         }, 900);
       }
     },
-    [buildOfflineFallbackQuestions, currentGrade]
+    [currentGrade]
   );
 
   const startSpeedBlitz = useCallback(
@@ -801,13 +792,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         setQuestions(mcqOnly);
         playPowerUpSound();
         playMatchStartSound(); setPhase('SPEED_BLITZ');
-      } catch {
-        const fallback = buildOfflineFallbackQuestions(target === 'onet' ? 'all' : target, 20);
+      } catch (err) {
         setSessionId(null);
-        setIsOfflineRun(true);
-        setQuestions(fallback);
-        playPowerUpSound();
-        playMatchStartSound(); setPhase('SPEED_BLITZ');
+        setIsOfflineRun(false);
+        setQuestions([]);
+        setLoadError(
+          err instanceof Error
+            ? `โหลดคำถามสายฟ้าจากคลังข้อสอบหลักไม่สำเร็จ: ${err.message}`
+            : 'โหลดคำถามสายฟ้าจากคลังข้อสอบหลักไม่สำเร็จ กรุณาลองใหม่'
+        );
       } finally {
         setLoadingRun(false);
         void logUserActivityEvent({
@@ -829,7 +822,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         }, 900);
       }
     },
-    [buildOfflineFallbackQuestions, currentGrade]
+    [currentGrade]
   );
 
   const concludeBossRun = useCallback(
@@ -2000,6 +1993,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       )}
 
+      {loadError && (
+        <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
+          {loadError} — กดเริ่มโหมดนั้นอีกครั้งเพื่อลองโหลดจากคลังข้อสอบหลักใหม่
+        </div>
+      )}
       {economyOffline && (
         <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
           {ECONOMY_OFFLINE_MESSAGE}

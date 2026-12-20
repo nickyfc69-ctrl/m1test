@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { BOMB_DEFUSAL_IMAGE_SRC } from '../../lib/gameArenaEngine';
 import { CoinBreakdownItem } from '../../lib/activityMonitorClient';
+import { fetchBombStatements, BombStatement } from '../../lib/practiceGameClient';
+import { QuestionIllustration } from '../QuestionIllustration';
 import {
   playCorrectChime,
   playPowerUpSound,
@@ -26,16 +28,8 @@ import {
   playTimeoutSound,
 } from '../../lib/gameSoundFx';
 
-export type BombDeckKey = 'all' | 'math' | 'science' | 'lang';
-
-interface BombStatement {
-  id: string;
-  deck: Exclude<BombDeckKey, 'all'>;
-  subjectLabel: string;
-  statement: string;
-  isTrue: boolean;
-  explanationTh: string;
-}
+export type { BombDeckKey } from '../../lib/practiceGameClient';
+import type { BombDeckKey } from '../../lib/practiceGameClient';
 
 export interface BombDefusalResult {
   deckKey: BombDeckKey;
@@ -66,392 +60,25 @@ export const BOMB_DECK_META: Array<{
   {
     key: 'all',
     titleTh: 'รวมมิตร O-NET ป.6',
-    subtitleTh: 'คละครบ คณิต · วิทย์ · ไทย · อังกฤษ คัดข้อลวงยอดฮิต',
+    subtitleTh: 'คลังข้อสอบหลักครบ 6 วิชา ไม่ซ้ำจนกว่าจะหมดคลัง',
   },
   {
     key: 'math',
     titleTh: 'คณิตศาสตร์ & สูตรเรขาคณิต',
-    subtitleTh: 'จำนวนเฉพาะ เศษส่วน ร้อยละ มุม และพื้นที่รูปทรง',
+    subtitleTh: 'จากคลังข้อสอบหลัก ไม่ซ้ำจนกว่าจะหมดคลัง',
   },
   {
     key: 'science',
     titleTh: 'วิทยาศาสตร์ ป.6',
-    subtitleTh: 'ไฟฟ้า แสง ดาราศาสตร์ ระบบร่างกาย และสารรอบตัว',
+    subtitleTh: 'จากคลังข้อสอบหลัก ไม่ซ้ำจนกว่าจะหมดคลัง',
   },
   {
     key: 'lang',
     titleTh: 'ภาษาไทย & ภาษาอังกฤษ',
-    subtitleTh: 'คำราชาศัพท์ ไวยากรณ์ Tense คำศัพท์ และสำนวน O-NET',
+    subtitleTh: 'ไทย + อังกฤษจากคลังข้อสอบหลัก ไม่ซ้ำจนกว่าจะหมดคลัง',
   },
 ];
 
-const BOMB_STATEMENTS: BombStatement[] = [
-  // MATH (15 items)
-  {
-    id: 'bm-01',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'เลข 1 เป็นจำนวนเฉพาะ (Prime Number)',
-    isTrue: false,
-    explanationTh: 'เท็จ — จำนวนเฉพาะต้องมากกว่า 1 และมีตัวประกอบเพียง 2 ตัว (1 กับตัวมันเอง) จำนวนเฉพาะตัวแรกคือ 2',
-  },
-  {
-    id: 'bm-02',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'เลข 2 เป็นจำนวนเฉพาะเพียงตัวเดียวที่เป็นจำนวนคู่',
-    isTrue: true,
-    explanationTh: 'จริง — 2 หารด้วย 1 และ 2 ลงตัวเท่านั้น ส่วนจำนวนคู่อื่นๆ เช่น 4, 6, 8 หารด้วย 2 ลงตัวทั้งหมด',
-  },
-  {
-    id: 'bm-03',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'ผลบวกของมุมภายในรูปสามเหลี่ยมทุกรูปเท่ากับ 180 องศา',
-    isTrue: true,
-    explanationTh: 'จริง — ไม่ว่าจะเป็นสามเหลี่ยมมุมแหลม มุมฉาก หรือมุมป้าน มุมภายในรวมกันเท่ากับ 180° เสมอ',
-  },
-  {
-    id: 'bm-04',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'เศษส่วน 3/4 มีค่ามากกว่า 0.8',
-    isTrue: false,
-    explanationTh: 'เท็จ — 3/4 = 0.75 ซึ่งน้อยกว่า 0.8 อยู่ 0.05',
-  },
-  {
-    id: 'bm-05',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'ห.ร.ม. ของ 12 และ 18 คือ 6',
-    isTrue: true,
-    explanationTh: 'จริง — ตัวหารร่วมที่มากที่สุดที่หารทั้ง 12 และ 18 ลงตัวคือ 6 (12=6×2, 18=6×3)',
-  },
-  {
-    id: 'bm-06',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'ค.ร.น. ของ 4 และ 6 คือ 24',
-    isTrue: false,
-    explanationTh: 'เท็จ — ตัวคูณร่วมน้อยที่สุดของ 4 และ 6 คือ 12 (ไม่ใช่ 24)',
-  },
-  {
-    id: 'bm-07',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'พื้นที่รูปสี่เหลี่ยมจัตุรัสที่มีด้านยาว 7 ซม. เท่ากับ 49 ตร.ซม.',
-    isTrue: true,
-    explanationTh: 'จริง — พื้นที่จัตุรัส = ด้าน × ด้าน = 7 × 7 = 49 ตารางเซนติเมตร',
-  },
-  {
-    id: 'bm-08',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: '25% ของ 200 เท่ากับ 50',
-    isTrue: true,
-    explanationTh: 'จริง — (25/100) × 200 = 50',
-  },
-  {
-    id: 'bm-09',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: '1 กิโลเมตร เท่ากับ 100 เมตร',
-    isTrue: false,
-    explanationTh: 'เท็จ — 1 กิโลเมตร เท่ากับ 1,000 เมตร',
-  },
-  {
-    id: 'bm-10',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'ผลบวกของมุมภายในรูปสี่เหลี่ยมเท่ากับ 360 องศา',
-    isTrue: true,
-    explanationTh: 'จริง — รูปสี่เหลี่ยมแบ่งเป็นสามเหลี่ยมได้ 2 รูป = 180° × 2 = 360°',
-  },
-  {
-    id: 'bm-11',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'เส้นผ่านศูนย์กลางของวงกลมยาวเป็นครึ่งหนึ่งของรัศมี',
-    isTrue: false,
-    explanationTh: 'เท็จ — เส้นผ่านศูนย์กลางยาวเป็น 2 เท่าของรัศมี (d = 2r)',
-  },
-  {
-    id: 'bm-12',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'จำนวน 51 เป็นจำนวนเฉพาะ',
-    isTrue: false,
-    explanationTh: 'เท็จ — 51 = 3 × 17 มีตัวประกอบมากกว่า 2 ตัว จึงไม่ใช่จำนวนเฉพาะ (ข้อลวงยอดฮิต O-NET!)',
-  },
-  {
-    id: 'bm-13',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'สูตรพื้นที่รูปสามเหลี่ยมคือ (1/2) × ฐาน × สูง',
-    isTrue: true,
-    explanationTh: 'จริง — พื้นที่สามเหลี่ยมเป็นครึ่งหนึ่งของสี่เหลี่ยมด้านขนานที่มีฐานและความสูงเท่ากัน',
-  },
-  {
-    id: 'bm-14',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: '0.5 × 0.5 เท่ากับ 2.5',
-    isTrue: false,
-    explanationTh: 'เท็จ — 0.5 × 0.5 = 0.25 (ทศนิยม 1 ตำแหน่งคูณ 1 ตำแหน่งได้ 2 ตำแหน่ง)',
-  },
-  {
-    id: 'bm-15',
-    deck: 'math',
-    subjectLabel: 'คณิตศาสตร์',
-    statement: 'ถ้า 3x + 4 = 19 แล้ว x มีค่าเท่ากับ 5',
-    isTrue: true,
-    explanationTh: 'จริง — 3x = 19 - 4 = 15 ดังนั้น x = 15 ÷ 3 = 5',
-  },
-
-  // SCIENCE (15 items)
-  {
-    id: 'bs-01',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'พืชสีเขียวสร้างอาหารด้วยกระบวนการสังเคราะห์ด้วยแสงและปล่อยแก๊สออกซิเจนออกมา',
-    isTrue: true,
-    explanationTh: 'จริง — พืชใช้แสง น้ำ และแก๊สคาร์บอนไดออกไซด์ สร้างน้ำตาลกลูโคสและปล่อยแก๊สออกซิเจน (O₂)',
-  },
-  {
-    id: 'bs-02',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'สุริยุปราคาเกิดขึ้นเมื่อโลกโคจรมาอยู่ระหว่างดวงอาทิตย์และดวงจันทร์',
-    isTrue: false,
-    explanationTh: 'เท็จ — นั่นคือ “จันทรุปราคา” ส่วน “สุริยุปราคา” เกิดเมื่อดวงจันทร์อยู่ระหว่างดวงอาทิตย์กับโลก',
-  },
-  {
-    id: 'bs-03',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'ทองแดงและเงินเป็นตัวนำไฟฟ้าที่ดี ส่วนยางและพลาสติกเป็นฉนวนไฟฟ้า',
-    isTrue: true,
-    explanationTh: 'จริง — โลหะอย่างทองแดง เงิน อะลูมิเนียมยอมให้กระแสไฟฟ้าไหลผ่านได้ดี ส่วนยาง/พลาสติกไม่นำไฟฟ้า',
-  },
-  {
-    id: 'bs-04',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'เสียงสามารถเดินทางผ่านสุญญากาศในอวกาศได้เร็วกว่าในอากาศ',
-    isTrue: false,
-    explanationTh: 'เท็จ — เสียงต้องอาศัยตัวกลาง (ของแข็ง > ของเหลว > แก๊ส) จึงไม่สามารถเดินทางผ่านสุญญากาศได้',
-  },
-  {
-    id: 'bs-05',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'กระเพาะอาหารเป็นอวัยวะหลักที่เริ่มย่อยโปรตีนด้วยเอนไซม์เพปซิน',
-    isTrue: true,
-    explanationTh: 'จริง — ปากเริ่มย่อยแป้ง (อะไมเลส) ส่วนกระเพาะอาหารหลั่งกรดและเพปซินเริ่มย่อยโปรตีน',
-  },
-  {
-    id: 'bs-06',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'การต่อหลอดไฟแบบขนาน ถ้าหลอดหนึ่งขาด หลอดที่เหลือจะดับทั้งหมด',
-    isTrue: false,
-    explanationTh: 'เท็จ — แบบขนานมีทางเดินไฟฟ้าแยกกัน ถ้าหลอดหนึ่งขาด หลอดอื่นยังสว่างได้ (ที่ดับหมดคือแบบอนุกรม)',
-  },
-  {
-    id: 'bs-07',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'หินตะกอนมักพบซากดึกดำบรรพ์ (ฟอสซิล) แทรกอยู่ในชั้นหิน',
-    isTrue: true,
-    explanationTh: 'จริง — หินตะกอนเกิดจากการทับถมของตะกอนและซากสิ่งมีชีวิตเป็นเวลานาน จึงพบฟอสซิลมากที่สุด',
-  },
-  {
-    id: 'bs-08',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'ลมบกพัดจากทะเลเข้าสู่ฝั่งในเวลากลางวัน',
-    isTrue: false,
-    explanationTh: 'เท็จ — กลางวันคือ “ลมทะเล” (พัดจากทะเลเข้าฝั่ง) ส่วน “ลมบก” พัดจากฝั่งออกทะเลในเวลากลางคืน',
-  },
-  {
-    id: 'bs-09',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'การแยกผงเหล็กออกจากทรายทำได้ดีที่สุดด้วยการใช้แม่เหล็กดึงดูด',
-    isTrue: true,
-    explanationTh: 'จริง — เหล็กเป็นสารแม่เหล็ก ส่วนทรายไม่ใช่ แม่เหล็กจึงแยกผงเหล็กออกได้ทันที',
-  },
-  {
-    id: 'bs-10',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'ดาวศุกร์เป็นดาวเคราะห์ที่อยู่ใกล้ดวงอาทิตย์มากที่สุดในระบบสุริยะ',
-    isTrue: false,
-    explanationTh: 'เท็จ — ดาวพุธ (Mercury) อยู่ใกล้ดวงอาทิตย์มากที่สุด ส่วนดาวศุกร์เป็นลำดับที่ 2 แต่ร้อนที่สุด',
-  },
-  {
-    id: 'bs-11',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'วิตามินซีช่วยป้องกันโรคเลือดออกตามไรฟัน (ลักปิดลักเปิด)',
-    isTrue: true,
-    explanationTh: 'จริง — การขาดวิตามินซีทำให้เกิดโรคเลือดออกตามไรฟัน พบมากในผลไม้รสเปรี้ยวและฝรั่ง',
-  },
-  {
-    id: 'bs-12',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'การหลอมเหลวของน้ำแข็งเป็นน้ำคือการเปลี่ยนแปลงทางเคมี',
-    isTrue: false,
-    explanationTh: 'เท็จ — เป็นการเปลี่ยนแปลงทางกายภาพ (เปลี่ยนสถานะเท่านั้น ยังคงเป็นน้ำ H₂O เหมือนเดิมและผันกลับได้)',
-  },
-  {
-    id: 'bs-13',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'แสงเดินทางเป็นเส้นตรงและเคลื่อนที่ผ่านสุญญากาศได้',
-    isTrue: true,
-    explanationTh: 'จริง — แสงเป็นคลื่นแม่เหล็กไฟฟ้า ไม่ต้องอาศัยตัวกลาง จึงเดินทางจากดวงอาทิตย์มาถึงโลกได้',
-  },
-  {
-    id: 'bs-14',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'สัตว์เลี้ยงลูกด้วยนมทุกชนิดออกลูกเป็นตัว ไม่มีชนิดใดออกลูกเป็นไข่',
-    isTrue: false,
-    explanationTh: 'เท็จ — ตุ่นปากเป็ดและตัวกินมดหนาม (อิคิดนา) เป็นสัตว์เลี้ยงลูกด้วยนมที่ออกลูกเป็นไข่',
-  },
-  {
-    id: 'bs-15',
-    deck: 'science',
-    subjectLabel: 'วิทยาศาสตร์',
-    statement: 'ถุงลมในปอดทำหน้าที่แลกเปลี่ยนแก๊สออกซิเจนและคาร์บอนไดออกไซด์กับเลือด',
-    isTrue: true,
-    explanationTh: 'จริง — ผนังถุงลมบางมากและมีเส้นเลือดฝอยหุ้มรอบเพื่อแลกเปลี่ยนแก๊สโดยการแพร่',
-  },
-
-  // LANG: THAI & ENGLISH (15 items)
-  {
-    id: 'bl-01',
-    deck: 'lang',
-    subjectLabel: 'ภาษาอังกฤษ',
-    statement: 'ประโยค “She go to school every day.” เขียนไวยากรณ์ถูกต้องแล้ว',
-    isTrue: false,
-    explanationTh: 'เท็จ — ประธานเอกพจน์ (She) ใน Present Simple ต้องเติม -es เป็น “She goes to school every day.”',
-  },
-  {
-    id: 'bl-02',
-    deck: 'lang',
-    subjectLabel: 'ภาษาอังกฤษ',
-    statement: 'คำว่า “generous” แปลว่า ใจกว้าง / มีน้ำใจเอื้อเฟื้อ',
-    isTrue: true,
-    explanationTh: 'จริง — generous = ใจกว้าง เอื้อเฟื้อเผื่อแผ่ (ตรงข้ามกับ stingy / selfish)',
-  },
-  {
-    id: 'bl-03',
-    deck: 'lang',
-    subjectLabel: 'ภาษาอังกฤษ',
-    statement: 'เราใช้ “an” นำหน้าคำว่า “hour” (an hour) แม้จะขึ้นต้นด้วยตัวอักษร h',
-    isTrue: true,
-    explanationTh: 'จริง — เพราะตัว h ในคำว่า hour ไม่ออกเสียง (อ่านว่า อาวเออร์) ขึ้นต้นด้วยเสียงสระ จึงใช้ an hour',
-  },
-  {
-    id: 'bl-04',
-    deck: 'lang',
-    subjectLabel: 'ภาษาอังกฤษ',
-    statement: 'รูปอดีต (V.2) ของคำว่า “buy” คือ “buyed”',
-    isTrue: false,
-    explanationTh: 'เท็จ — buy เป็นกริยาอปกติ (Irregular Verb) รูป V.2 และ V.3 คือ bought (buy - bought - bought)',
-  },
-  {
-    id: 'bl-05',
-    deck: 'lang',
-    subjectLabel: 'ภาษาอังกฤษ',
-    statement: 'คำว่า “How much” ใช้ถามราคาหรือปริมาณของคำนามนับไม่ได้',
-    isTrue: true,
-    explanationTh: 'จริง — How much ใช้กับนามนับไม่ได้ (water, sugar) และถามราคา ส่วน How many ใช้กับนามนับได้พหูพจน์',
-  },
-  {
-    id: 'bl-06',
-    deck: 'lang',
-    subjectLabel: 'ภาษาอังกฤษ',
-    statement: 'ถ้าเพื่อนพูดว่า “Thank you very much!” คำตอบที่สุภาพคือ “You are welcome.”',
-    isTrue: true,
-    explanationTh: 'จริง — You’re welcome / My pleasure เป็นการตอบรับคำขอบคุณอย่างสุภาพและถูกต้องตามมารยาท',
-  },
-  {
-    id: 'bl-07',
-    deck: 'lang',
-    subjectLabel: 'ภาษาอังกฤษ',
-    statement: 'ประโยค “Yesterday, I am very happy.” ใช้ Tense ถูกต้องแล้ว',
-    isTrue: false,
-    explanationTh: 'เท็จ — มีคำว่า Yesterday (เมื่อวาน) ต้องใช้ Past Simple เป็น “Yesterday, I was very happy.”',
-  },
-  {
-    id: 'bl-08',
-    deck: 'lang',
-    subjectLabel: 'ภาษาไทย',
-    statement: 'คำว่า “อนุญาต” ที่ถูกต้องไม่มีสระอิ (ไม่เขียน อนุญาติ)',
-    isTrue: true,
-    explanationTh: 'จริง — อนุญาต ไม่มีสระอิ ส่วนคำว่า “ญาติ” (เครือญาติ) จึงจะมีสระอิ',
-  },
-  {
-    id: 'bl-09',
-    deck: 'lang',
-    subjectLabel: 'ภาษาไทย',
-    statement: 'สำนวน “ขี่ช้างจับตั๊กแตน” หมายถึง การทำงานร่วมกันอย่างสามัคคี',
-    isTrue: false,
-    explanationTh: 'เท็จ — ขี่ช้างจับตั๊กแตน หมายถึง ลงทุนหรือลงแรงมาก แต่ได้ผลตอบแทนเพียงเล็กน้อย',
-  },
-  {
-    id: 'bl-10',
-    deck: 'lang',
-    subjectLabel: 'ภาษาไทย',
-    statement: 'อักษรกลางในภาษาไทยมี 9 ตัว ได้แก่ ก จ ด ต ฎ ฏ บ ป อ',
-    isTrue: true,
-    explanationTh: 'จริง — จำง่ายๆ ว่า “ไก่ จิก เด็ก ตาย เด็ก ตาย บน ปาก โอ่ง” ผันวรรณยุกต์ได้ครบ 5 เสียง',
-  },
-  {
-    id: 'bl-11',
-    deck: 'lang',
-    subjectLabel: 'ภาษาไทย',
-    statement: 'คำว่า “กราบ” เป็นคำเป็น เพราะมีแม่ กบ เป็นตัวสะกด',
-    isTrue: false,
-    explanationTh: 'เท็จ — แม่ กก กด กบ (กบฏ) เป็น “คำตาย” ดังนั้น “กราบ” จึงเป็นคำตาย',
-  },
-  {
-    id: 'bl-12',
-    deck: 'lang',
-    subjectLabel: 'ภาษาไทย',
-    statement: 'คำราชาศัพท์ว่า “เสวย” หมายถึง รับประทานอาหาร',
-    isTrue: true,
-    explanationTh: 'จริง — เสวย ใช้หมายถึง กิน/รับประทาน สำหรับพระมหากษัตริย์และพระบรมวงศานุวงศ์',
-  },
-  {
-    id: 'bl-13',
-    deck: 'lang',
-    subjectLabel: 'ภาษาไทย',
-    statement: 'กลอนสุภาพ (กลอนแปด) หนึ่งบทมีทั้งหมด 2 วรรค',
-    isTrue: false,
-    explanationTh: 'เท็จ — กลอนสุภาพ 1 บท มี 4 วรรค (สดับ รับ รอง ส่ง)',
-  },
-  {
-    id: 'bl-14',
-    deck: 'lang',
-    subjectLabel: 'ภาษาอังกฤษ',
-    statement: 'คำว่า “library” แปลว่า ร้านหนังสือที่ขายหนังสือ',
-    isTrue: false,
-    explanationTh: 'เท็จ — library แปลว่า ห้องสมุด (ยืม-อ่านหนังสือ) ส่วนร้านขายหนังสือคือ bookstore / bookshop',
-  },
-  {
-    id: 'bl-15',
-    deck: 'lang',
-    subjectLabel: 'ภาษาไทย',
-    statement: 'คำว่า “พยากรณ์” อ่านว่า พะ-ยา-กอน',
-    isTrue: true,
-    explanationTh: 'จริง — พยากรณ์ อ่านว่า พะ-ยา-กอน หมายถึง การทำนายหรือคาดการณ์ล่วงหน้า เช่น พยากรณ์อากาศ',
-  },
-];
 
 const MAX_SHIELDS = 3;
 
@@ -460,14 +87,8 @@ function getFuseDurationForBomb(bombNumber: number): number {
   return Math.max(6.5, Number((12 - Math.floor((bombNumber - 1) / 3) * 0.8).toFixed(1)));
 }
 
-function shuffleArray<T>(items: T[]): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
+const BATCH_SIZE = 30;
+const PREFETCH_WHEN_REMAINING = 10;
 
 export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
   initialDeck,
@@ -476,14 +97,11 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
   onExit,
 }) => {
   const [deckKey, setDeckKey] = useState<BombDeckKey>(initialDeck);
-  const [gameState, setGameState] = useState<'TITLE_MENU' | 'PLAYING' | 'GAME_OVER'>('PLAYING');
-  const [queue, setQueue] = useState<BombStatement[]>(() =>
-    shuffleArray(
-      initialDeck === 'all'
-        ? BOMB_STATEMENTS
-        : BOMB_STATEMENTS.filter((b) => b.deck === initialDeck)
-    )
-  );
+  const [gameState, setGameState] = useState<'LOADING' | 'PLAYING' | 'GAME_OVER' | 'ERROR'>('LOADING');
+  const [queue, setQueue] = useState<BombStatement[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [cycleNotice, setCycleNotice] = useState<string | null>(null);
+  const [poolInfo, setPoolInfo] = useState<{ poolSize: number; seenInCycle: number } | null>(null);
   const [qIdx, setQIdx] = useState(0);
   const [shields, setShields] = useState(MAX_SHIELDS);
   const [defusedCount, setDefusedCount] = useState(0);
@@ -511,6 +129,9 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
 
   const startedAtMsRef = useRef<number>(Date.now());
   const submittedRef = useRef<boolean>(false);
+  const seenIdsRef = useRef<Set<string>>(new Set());
+  const fetchingRef = useRef<boolean>(false);
+  const runTokenRef = useRef<number>(0);
 
   const currentDeckMeta = useMemo(
     () => BOMB_DECK_META.find((d) => d.key === deckKey) ?? BOMB_DECK_META[0],
@@ -519,36 +140,101 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
 
   const currentBomb = queue[qIdx] ?? null;
 
-  const startFreshRun = useCallback((targetDeck: BombDeckKey) => {
-    const pool =
-      targetDeck === 'all'
-        ? BOMB_STATEMENTS
-        : BOMB_STATEMENTS.filter((b) => b.deck === targetDeck);
-    setDeckKey(targetDeck);
-    setQueue(shuffleArray(pool));
-    setQIdx(0);
-    setShields(MAX_SHIELDS);
-    setDefusedCount(0);
-    setAttemptedCount(0);
-    setCombo(0);
-    setMaxCombo(0);
-    setSpeedDefuses(0);
-    setWavesCleared(0);
-    setFuseMax(12);
-    setFuseLeft(12);
-    setBaseCoinsAcc(0);
-    setSpeedCoinsAcc(0);
-    setComboCoinsAcc(0);
-    setWaveCoinsAcc(0);
-    setXpAcc(0);
-    setFeedback(null);
-    setFinalResult(null);
-    startedAtMsRef.current = Date.now();
-    submittedRef.current = false;
-    playPowerUpSound();
-    playMatchStartSound();
-    setGameState('PLAYING');
+  const loadBatch = useCallback(
+    async (targetDeck: BombDeckKey, append: boolean, token: number): Promise<boolean> => {
+      if (fetchingRef.current) return false;
+      fetchingRef.current = true;
+      try {
+        const batch = await fetchBombStatements(
+          targetDeck,
+          BATCH_SIZE,
+          Array.from(seenIdsRef.current)
+        );
+        if (runTokenRef.current !== token) return false;
+        const fresh = batch.statements.filter((st) => !seenIdsRef.current.has(st.id));
+        fresh.forEach((st) => seenIdsRef.current.add(st.id));
+        setPoolInfo({ poolSize: batch.poolSize, seenInCycle: batch.seenInCycle });
+        if (batch.cycleReset) {
+          setCycleNotice(
+            'เล่นครบคลังเด็คนี้แล้ว! เริ่มรอบคลังใหม่ให้ โดยเว้นข้อที่เพิ่งเล่นไม่ให้ซ้ำทันที'
+          );
+        }
+        if (append) {
+          setQueue((prev) => [...prev, ...fresh]);
+        } else {
+          setQueue(fresh);
+          setQIdx(0);
+        }
+        return fresh.length > 0;
+      } catch (err) {
+        if (runTokenRef.current === token && !append) {
+          setLoadError(
+            err instanceof Error ? err.message : 'โหลดคำถามจากคลังข้อสอบไม่สำเร็จ'
+          );
+          setGameState('ERROR');
+        }
+        return false;
+      } finally {
+        fetchingRef.current = false;
+      }
+    },
+    []
+  );
+
+  const startFreshRun = useCallback(
+    (targetDeck: BombDeckKey) => {
+      const token = runTokenRef.current + 1;
+      runTokenRef.current = token;
+      seenIdsRef.current = new Set();
+      setDeckKey(targetDeck);
+      setQueue([]);
+      setQIdx(0);
+      setShields(MAX_SHIELDS);
+      setDefusedCount(0);
+      setAttemptedCount(0);
+      setCombo(0);
+      setMaxCombo(0);
+      setSpeedDefuses(0);
+      setWavesCleared(0);
+      setFuseMax(12);
+      setFuseLeft(12);
+      setBaseCoinsAcc(0);
+      setSpeedCoinsAcc(0);
+      setComboCoinsAcc(0);
+      setWaveCoinsAcc(0);
+      setXpAcc(0);
+      setFeedback(null);
+      setFinalResult(null);
+      setLoadError(null);
+      setCycleNotice(null);
+      startedAtMsRef.current = Date.now();
+      submittedRef.current = false;
+      setGameState('LOADING');
+      void loadBatch(targetDeck, false, token).then((ok) => {
+        if (runTokenRef.current !== token) return;
+        if (ok) {
+          playPowerUpSound();
+          playMatchStartSound();
+          setGameState('PLAYING');
+        }
+      });
+    },
+    [loadBatch]
+  );
+
+  useEffect(() => {
+    startFreshRun(initialDeck);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Prefetch the next batch before the queue runs dry (no repeats: the
+  // server excludes everything this user has seen in the deck cycle).
+  useEffect(() => {
+    if (gameState !== 'PLAYING') return;
+    if (queue.length - qIdx <= PREFETCH_WHEN_REMAINING) {
+      void loadBatch(deckKey, true, runTokenRef.current);
+    }
+  }, [gameState, queue.length, qIdx, deckKey, loadBatch]);
 
   const finishRun = useCallback(
     (snapshot: {
@@ -726,13 +412,15 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
 
     const nextIdx = qIdx + 1;
     if (nextIdx >= queue.length) {
-      // Loop shuffled deck for endless survival or conclude if player already cleared 25+
-      const pool =
-        deckKey === 'all'
-          ? BOMB_STATEMENTS
-          : BOMB_STATEMENTS.filter((b) => b.deck === deckKey);
-      setQueue(shuffleArray(pool));
-      setQIdx(0);
+      // Queue drained while a prefetch is in flight: wait for fresh,
+      // never-seen statements instead of reshuffling old ones.
+      setGameState('LOADING');
+      void loadBatch(deckKey, true, runTokenRef.current).then((ok) => {
+        if (ok) {
+          setQIdx(nextIdx);
+          setGameState('PLAYING');
+        }
+      });
     } else {
       setQIdx(nextIdx);
     }
@@ -750,6 +438,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
     maxCombo,
     qIdx,
     queue.length,
+    loadBatch,
     shields,
     speedCoinsAcc,
     speedDefuses,
@@ -782,6 +471,42 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
 
   const totalRunCoins = baseCoinsAcc + speedCoinsAcc + comboCoinsAcc + waveCoinsAcc;
   const fusePct = Math.max(0, Math.min(100, (fuseLeft / Math.max(1, fuseMax)) * 100));
+
+  if (gameState === 'LOADING') {
+    return (
+      <div className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-8 text-center">
+        <div className="text-base font-bold text-slate-900">กำลังโหลดคำถามจากคลังข้อสอบหลัก…</div>
+        <p className="mt-2 text-sm text-slate-600">
+          เซิร์ฟเวอร์เลือกข้อที่ยังไม่เคยเล่นในเด็คนี้ให้ ไม่ซ้ำจนกว่าจะหมดคลัง
+        </p>
+      </div>
+    );
+  }
+
+  if (gameState === 'ERROR') {
+    return (
+      <div className="mx-auto max-w-2xl rounded-2xl border border-rose-200 bg-rose-50 p-8 text-center">
+        <div className="text-base font-bold text-rose-800">โหลดคำถามไม่สำเร็จ</div>
+        <p className="mt-2 text-sm text-rose-700">{loadError ?? 'กรุณาลองใหม่อีกครั้ง'}</p>
+        <div className="mt-5 flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => startFreshRun(deckKey)}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+          >
+            <RotateCcw className="h-4 w-4" /> ลองโหลดใหม่
+          </button>
+          <button
+            type="button"
+            onClick={onExit}
+            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+          >
+            กลับหน้าลานเกม
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (gameState === 'GAME_OVER' && finalResult) {
     const accuracy =
@@ -934,6 +659,19 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
         </div>
       </div>
 
+      {cycleNotice && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">
+          {cycleNotice}
+        </div>
+      )}
+      {poolInfo && poolInfo.poolSize > 0 && (
+        <div className="text-center text-xs text-slate-500">
+          คลังเด็คนี้ {poolInfo.poolSize.toLocaleString('th-TH')} ข้อ · เล่นไปแล้วในรอบคลังนี้{' '}
+          {Math.min(poolInfo.seenInCycle, poolInfo.poolSize).toLocaleString('th-TH')} ข้อ
+          (ไม่ซ้ำจนกว่าจะหมดคลัง)
+        </div>
+      )}
+
       {/* Active Bomb Statement Card */}
       {currentBomb && (
         <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
@@ -965,9 +703,18 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
                 <div className="text-xs font-medium text-slate-500">
                   พิจารณาข้อความนี้ว่า “จริง (TRUE)” หรือ “เท็จ (FALSE)”
                 </div>
-                <h2 className="mt-2 text-xl font-bold leading-relaxed text-slate-900 sm:text-2xl">
+                <h2 className="mt-2 text-lg font-bold leading-relaxed text-slate-900 sm:text-xl">
                   “{currentBomb.statement}”
                 </h2>
+                {currentBomb.illustration_type !== 'none' && currentBomb.illustration_data && (
+                  <div className="mt-3">
+                    <QuestionIllustration
+                      type={currentBomb.illustration_type}
+                      data={currentBomb.illustration_data}
+                      compact
+                    />
+                  </div>
+                )}
               </div>
 
               {!feedback ? (
