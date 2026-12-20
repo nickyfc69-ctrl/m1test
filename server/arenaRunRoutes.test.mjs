@@ -322,7 +322,9 @@ try {
   });
   eq('match mismatch', att.json.matched, false);
   eq('match mismatch -2s', att.json.deadlineAt, d0 - 2000);
-  cards = att.json.cards;
+  eq('match slim verdict no board payload', att.json.cards, null);
+  eq('match slim verdict no nextCards payload', att.json.nextCards, null);
+  cards = att.json.cards ?? cards;
   // flagged: immediate attempt (<300ms after resolve) with a true pair
   let [pa, pb] = findPairCards(cards);
   att = await call(`/game/arena/runs/${mt.json.runId}/match-attempt`, 'match-user', {
@@ -331,7 +333,7 @@ try {
   eq('match flagged fast attempt', att.json.flagged, true);
   eq('match flagged not matched', att.json.matched, false);
   eq('match flagged -2s more', att.json.deadlineAt, d0 - 4000);
-  cards = att.json.cards;
+  cards = att.json.cards ?? cards;
   for (let i = 0; i < 6; i++) {
     [pa, pb] = findPairCards(cards);
     advance(1000);
@@ -339,7 +341,13 @@ try {
       cardA: pa.cardId, cardB: pb.cardId,
     });
     if (i === 0) eq('match first pair score 25', att.json.score, 25);
-    cards = att.json.cards;
+    cards =
+      att.json.cards ??
+      cards.map((c) =>
+        att.json.matched && (c.cardId === pa.cardId || c.cardId === pb.cardId)
+          ? { ...c, matched: true }
+          : c
+      );
   }
   eq('match wave cleared', att.json.waveCleared, true);
   eq('match wavesCleared 1', att.json.wavesCleared, 1);
@@ -353,7 +361,10 @@ try {
   });
   eq('match pairsMatched 7', att.json.pairsMatched, 7);
   advance(60000); // past deadline + grace
-  [pa, pb] = findPairCards(att.json.cards);
+  cards = cards.map((c) =>
+    c.cardId === pa.cardId || c.cardId === pb.cardId ? { ...c, matched: true } : c
+  );
+  [pa, pb] = findPairCards(cards);
   att = await call(`/game/arena/runs/${mt.json.runId}/match-attempt`, 'match-user', {
     cardA: pa.cardId, cardB: pb.cardId,
   });
@@ -443,6 +454,46 @@ try {
   eq('global cap xp granted 10 of 46', glob.last.json.summary.xpGranted, 10);
   eq('global cap requested preserved', glob.last.json.summary.coinsRequested, 37);
   check('global cap note Thai', glob.last.json.summary.rewardNoteTh.includes('เพดานรวม'));
+
+  /* ---------- batched match attempts + RUN_NOT_FOUND code ---------- */
+  const bt = await call('/game/arena/runs', 'batch-user', { mode: 'match', deckId: 'english_onet' });
+  let bcards = bt.json.cards;
+  const batchAttempts = [];
+  for (let i = 0; i < 3; i++) {
+    const [ba, bb] = findPairCards(bcards);
+    batchAttempts.push({
+      cardA: ba.cardId,
+      cardB: bb.cardId,
+      clientAttemptAt: clock + (i + 1) * 1000,
+    });
+    bcards = bcards.map((c) =>
+      c.cardId === ba.cardId || c.cardId === bb.cardId ? { ...c, matched: true } : c
+    );
+  }
+  advance(4000);
+  const bres = await call(`/game/arena/runs/${bt.json.runId}/match-attempts`, 'batch-user', {
+    attempts: batchAttempts,
+  });
+  eq('batch ok', bres.json.ok, true);
+  eq('batch verdict count', bres.json.verdicts.length, 3);
+  check('batch all matched', bres.json.verdicts.every((v) => v.matched));
+  eq('batch pairsMatched 3', bres.json.verdicts[2].pairsMatched, 3);
+  eq('batch score accumulates', bres.json.verdicts[2].score, 25 + 30 + 35);
+  check('batch slim payloads', bres.json.verdicts.every((v) => v.cards === null && v.nextCards === null));
+  // duplicate attempt inside a batch -> individual ok:false, batch still ok
+  const dupBatch = await call(`/game/arena/runs/${bt.json.runId}/match-attempts`, 'batch-user', {
+    attempts: [batchAttempts[0]],
+  });
+  eq('batch duplicate verdict rejected', dupBatch.json.verdicts[0].ok, false);
+  eq('batch duplicate status 409', dupBatch.json.verdicts[0].status, 409);
+  const lost = await call('/game/arena/runs/arena_missing/match-attempts', 'batch-user', {
+    attempts: batchAttempts,
+  });
+  eq('lost run 404', lost.status, 404);
+  eq('lost run code RUN_NOT_FOUND', lost.json.code, 'RUN_NOT_FOUND');
+  const lostFinish = await call('/game/arena/runs/arena_missing/finish', 'batch-user', {});
+  eq('lost finish code RUN_NOT_FOUND', lostFinish.json.code, 'RUN_NOT_FOUND');
+  await call(`/game/arena/runs/${bt.json.runId}/abandon`, 'batch-user', {});
 } finally {
   server.close();
 }

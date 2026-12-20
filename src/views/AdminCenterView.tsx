@@ -89,6 +89,7 @@ import { GoogleSignInButton } from '../components/GoogleSignInButton';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { AcademicQualityControlPanel } from '../components/AcademicQualityControlPanel';
 import { MasteryPolicyConfigPanel } from '../components/MasteryPolicyConfigPanel';
+import { CurfewAdminSettings, DailyPretestAdminSettings } from '../components/DailyPretestGate';
 import { QuestionImportModal } from '../components/QuestionImportModal';
 import { AdminActivityMonitorPanel } from '../components/AdminActivityMonitorPanel';
 import {
@@ -2094,6 +2095,8 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       {/* ==================== TAB 3: MAINTENANCE, BACKUP & LOGS ==================== */}
       {tab === 'maintenance' && (
         <div className="space-y-6">
+          <DailyPretestAdminSettings />
+          <CurfewAdminSettings />
           {/* Watchdog & Auto-Repair */}
           <div className="rounded-xl border border-slate-200 bg-white p-6">
             <div className="flex flex-wrap items-center justify-between gap-4">

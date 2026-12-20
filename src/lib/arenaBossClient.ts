@@ -1,4 +1,5 @@
 import { firebaseAuth } from './firebaseClient';
+import { getCachedIdToken } from './idTokenCache';
 import type { IllustrationType } from '../types/exam';
 
 /**
@@ -185,7 +186,7 @@ async function postArenaBossRun<T extends Record<string, unknown>>(
   }
   let idToken: string;
   try {
-    idToken = await user.getIdToken();
+    idToken = await getCachedIdToken(user);
   } catch {
     throw new ArenaBossRunError('ยืนยันตัวตนไม่สำเร็จ กรุณาเข้าสู่ระบบใหม่แล้วลองอีกครั้ง');
   }

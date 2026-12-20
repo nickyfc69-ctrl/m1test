@@ -30,6 +30,8 @@ import {
   walletDto,
 } from './economyRoutes.ts';
 import { ARENA_MATCH_DECKS } from './arenaMatchDecks.ts';
+import { checkDailyPretestGate, dailyPretestBlockedBody } from './dailyPretest.ts';
+
 
 export interface ArenaPrincipal {
   id: string;
@@ -265,6 +267,18 @@ export function ensureArenaSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_practice_seen_lookup
       ON practice_seen_questions (uid, mode, deck, seen_at);
   `);
+  // Runs live in SQLite (survive process restarts on the same disk), but
+  // finished/abandoned rows are only needed for idempotent finish/reward
+  // audit — prune after 7 days so the table cannot grow without bound.
+  try {
+    db.prepare(
+      `DELETE FROM arena_runs
+       WHERE status != 'playing'
+         AND COALESCE(finished_at, last_activity_at) < ?`
+    ).run(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  } catch {
+    /* best-effort cleanup */
+  }
 }
 
 interface ArenaQuestionSnapshot {
@@ -1037,7 +1051,10 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
       | ArenaRunRow
       | undefined;
     if (!run || run.uid !== principal.id) {
-      fail(res, 404, 'ไม่พบรอบการเล่นนี้');
+      // Distinct code so clients can auto-start a fresh run instead of
+      // dead-ending (e.g. the run was created on an instance whose
+      // ephemeral disk was replaced by a deploy).
+      fail(res, 404, 'ไม่พบรอบการเล่นนี้', { code: 'RUN_NOT_FOUND' });
       return null;
     }
     const state = parseState(run);
@@ -1063,6 +1080,10 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
     const principal = principalOf(req, res);
     if (!principal) return;
     const now = nowFn();
+    const pretestGate = checkDailyPretestGate(db, principal, now);
+    if (pretestGate.blocked) {
+      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+    }
     if (rateLimited(principal.id, 'arena-start', START_RATE_PER_MIN, now)) {
       return fail(res, 429, 'เริ่มรอบถี่เกินไป กรุณารอสักครู่');
     }
@@ -1520,165 +1541,228 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
     }
   );
 
-  /* ---------- match attempt ---------- */
+  /* ---------- match attempt (single + batched) ---------- */
+
+  interface MatchAttemptBody {
+    cardA?: unknown;
+    cardB?: unknown;
+    clientAttemptAt?: unknown;
+  }
+
+  type MatchVerdict = Record<string, unknown> & { ok: boolean; gameOver?: boolean };
+
+  /**
+   * Judge one match attempt against the in-memory state copy. Mutates
+   * `state` and `run.deadline_at`; the caller persists once (single save
+   * per request, even for a batch). Slim payload: cards/nextCards are
+   * only sent when the wave changes or the game ends — the client marks
+   * a matched pair locally from the verdict.
+   */
+  const applyMatchAttempt = (
+    run: ArenaRunRow,
+    state: ArenaState,
+    body: MatchAttemptBody,
+    now: number,
+    req: ArenaRequest
+  ): MatchVerdict => {
+    const cardA = state.cards.find((c) => c.cardId === body.cardA);
+    const cardB = state.cards.find((c) => c.cardId === body.cardB);
+    if (!cardA || !cardB || cardA.cardId === cardB.cardId) {
+      return { ok: false, status: 400, error: 'การ์ดที่เลือกไม่ถูกต้อง' };
+    }
+    if (cardA.matched || cardB.matched) {
+      return { ok: false, status: 409, error: 'การ์ดคู่นี้จับคู่ไปแล้ว' };
+    }
+
+    const baseVerdict = (extra: Record<string, unknown>): MatchVerdict => ({
+      ok: true,
+      score: state.score,
+      combo: state.combo,
+      maxCombo: state.maxCombo,
+      pairsMatched: state.pairsMatched,
+      wavesCleared: state.wavesCleared,
+      poolSize: state.poolSize,
+      seenInCycle: state.seenInCycle,
+      cycleReset: state.cycleReset,
+      cards: null,
+      nextCards: null,
+      ...extra,
+    });
+
+    // After deadline + grace the attempt does not count; run ends.
+    if (run.deadline_at !== null && now > run.deadline_at + GRACE_MS) {
+      const { summary } = finalizeRun(run, state, now, req);
+      return baseVerdict({
+        matched: false,
+        flagged: false,
+        timeLeftSec: 0,
+        deadlineAt: run.deadline_at,
+        cards: cardsDto(state.cards),
+        nextCards: cardsDto(state.nextCards),
+        waveCleared: false,
+        gameOver: true,
+        summary,
+      });
+    }
+
+    // Optimistic clients queue attempts, so server arrival spacing can
+    // bunch up after network lag and must not flag honest fast play.
+    // Judge spam spacing by the client's own attempt timestamp (clamped,
+    // monotonic per run); reward caps and the mismatch time penalty
+    // still bound any abuse.
+    const clientAttemptAt =
+      typeof body.clientAttemptAt === 'number' && Number.isFinite(body.clientAttemptAt)
+        ? Math.min(body.clientAttemptAt, now + 5000)
+        : now;
+    const flagged =
+      state.lastClientAttemptAt !== null &&
+      clientAttemptAt - state.lastClientAttemptAt < FLAG_MS;
+    state.lastClientAttemptAt = Math.max(state.lastClientAttemptAt ?? 0, clientAttemptAt);
+    state.attempts += 1;
+    state.lastResolveAt = now;
+    let matched = false;
+    let waveCleared = false;
+    let deadlineAt = run.deadline_at ?? now;
+
+    if (flagged) {
+      // Spam guard: a too-fast attempt never resolves as a match.
+      state.flagged += 1;
+      state.combo = 0;
+      state.mismatches += 1;
+      deadlineAt -= MATCH_MISMATCH_PENALTY_SEC * 1000;
+    } else if (cardA.pairId === cardB.pairId && cardA.side !== cardB.side) {
+      matched = true;
+      cardA.matched = true;
+      cardB.matched = true;
+      state.pairsMatched += 1;
+      state.combo += 1;
+      state.maxCombo = Math.max(state.maxCombo, state.combo);
+      state.score += 20 + Math.min(state.combo, 10) * 5;
+      if (state.cards.every((c) => c.matched)) {
+        waveCleared = true;
+        state.wavesCleared += 1;
+        deadlineAt += MATCH_WAVE_BONUS_SEC * 1000;
+        // Promote the pre-dealt wave the client already has, then
+        // pre-deal the following one for the next transition.
+        state.cards =
+          state.nextCards.length > 0
+            ? state.nextCards
+            : dealWave(run.uid, state, run.deck_id ?? 'english_onet', now);
+        state.nextCards = dealWave(
+          run.uid,
+          state,
+          run.deck_id ?? 'english_onet',
+          now,
+          new Set(state.cards.map((c) => c.pairId))
+        );
+      }
+    } else {
+      state.combo = 0;
+      state.mismatches += 1;
+      deadlineAt -= MATCH_MISMATCH_PENALTY_SEC * 1000;
+    }
+    run.deadline_at = deadlineAt;
+
+    if (now >= deadlineAt) {
+      const { summary } = finalizeRun(run, state, now, req);
+      return baseVerdict({
+        matched,
+        flagged,
+        timeLeftSec: 0,
+        deadlineAt,
+        cards: cardsDto(state.cards),
+        nextCards: cardsDto(state.nextCards),
+        waveCleared,
+        gameOver: true,
+        summary,
+      });
+    }
+
+    return baseVerdict({
+      matched,
+      flagged,
+      timeLeftSec: Math.max(0, Math.ceil((deadlineAt - now) / 1000)),
+      deadlineAt,
+      cards: waveCleared ? cardsDto(state.cards) : null,
+      nextCards: waveCleared ? cardsDto(state.nextCards) : null,
+      waveCleared,
+      gameOver: false,
+      summary: null,
+    });
+  };
+
+  const loadMatchRun = (req: ArenaRequest, res: Res) => {
+    const principal = principalOf(req, res);
+    if (!principal) return null;
+    const now = nowFn();
+    if (!guardActionRate(res, principal.id, now)) return null;
+    const loaded = loadOwnedRun(req, res, principal, now);
+    if (!loaded) return null;
+    const { run, state } = loaded;
+    if (run.mode !== 'match') {
+      fail(res, 400, 'ใช้ได้เฉพาะโหมดจับคู่');
+      return null;
+    }
+    if (run.status === 'finished') {
+      fail(res, 409, 'รอบนี้จบแล้ว');
+      return null;
+    }
+    if (run.status !== 'playing') {
+      fail(res, 409, 'รอบนี้ถูกยกเลิกแล้ว');
+      return null;
+    }
+    return { run, state, now };
+  };
 
   router.post(
     '/game/arena/runs/:id/match-attempt',
     requireVerifiedUser(),
     (req: ArenaRequest, res) => {
-      const principal = principalOf(req, res);
-      if (!principal) return;
-      const now = nowFn();
-      if (!guardActionRate(res, principal.id, now)) return;
-      const loaded = loadOwnedRun(req, res, principal, now);
+      const loaded = loadMatchRun(req, res);
       if (!loaded) return;
-      const { run, state } = loaded;
-      if (run.mode !== 'match') return fail(res, 400, 'ใช้ได้เฉพาะโหมดจับคู่');
-      if (run.status === 'finished') return fail(res, 409, 'รอบนี้จบแล้ว');
-      if (run.status !== 'playing') return fail(res, 409, 'รอบนี้ถูกยกเลิกแล้ว');
-
-      const body = (req.body ?? {}) as { cardA?: unknown; cardB?: unknown; clientAttemptAt?: unknown };
-      const cardA = state.cards.find((c) => c.cardId === body.cardA);
-      const cardB = state.cards.find((c) => c.cardId === body.cardB);
-      if (!cardA || !cardB || cardA.cardId === cardB.cardId) {
-        return fail(res, 400, 'การ์ดที่เลือกไม่ถูกต้อง');
+      const { run, state, now } = loaded;
+      const verdict = applyMatchAttempt(run, state, (req.body ?? {}) as MatchAttemptBody, now, req);
+      if (!verdict.ok) {
+        return fail(res, Number(verdict.status ?? 400), String(verdict.error ?? 'จับคู่ไม่สำเร็จ'));
       }
-      if (cardA.matched || cardB.matched) {
-        return fail(res, 409, 'การ์ดคู่นี้จับคู่ไปแล้ว');
-      }
-
-      // After deadline + grace the attempt does not count; run ends.
-      if (run.deadline_at !== null && now > run.deadline_at + GRACE_MS) {
-        const { run: saved, summary } = finalizeRun(run, state, now, req);
-        return res.json({
-          ok: true,
-          matched: false,
-          flagged: false,
-          score: state.score,
-          combo: state.combo,
-          maxCombo: state.maxCombo,
-          pairsMatched: state.pairsMatched,
-          wavesCleared: state.wavesCleared,
-          timeLeftSec: 0,
-          deadlineAt: saved.deadline_at,
-          cards: cardsDto(state.cards),
-          nextCards: cardsDto(state.nextCards),
-          poolSize: state.poolSize,
-          seenInCycle: state.seenInCycle,
-          cycleReset: state.cycleReset,
-          waveCleared: false,
-          gameOver: true,
-          summary,
-        });
-      }
-
-      // Optimistic clients queue attempts and send them sequentially, so
-      // server arrival spacing can bunch up after network lag and must not
-      // flag honest fast play. Judge spam spacing by the client's own
-      // attempt timestamp (clamped, monotonic per run); reward caps and
-      // the mismatch time penalty still bound any abuse.
-      const clientAttemptAt =
-        typeof body.clientAttemptAt === 'number' && Number.isFinite(body.clientAttemptAt)
-          ? Math.min(body.clientAttemptAt, now + 5000)
-          : now;
-      const flagged =
-        state.lastClientAttemptAt !== null &&
-        clientAttemptAt - state.lastClientAttemptAt < FLAG_MS;
-      state.lastClientAttemptAt = Math.max(state.lastClientAttemptAt ?? 0, clientAttemptAt);
-      state.attempts += 1;
-      state.lastResolveAt = now;
-      let matched = false;
-      let waveCleared = false;
-      let deadlineAt = run.deadline_at ?? now;
-
-      if (flagged) {
-        // Spam guard: a too-fast attempt never resolves as a match.
-        state.flagged += 1;
-        state.combo = 0;
-        state.mismatches += 1;
-        deadlineAt -= MATCH_MISMATCH_PENALTY_SEC * 1000;
-      } else if (cardA.pairId === cardB.pairId && cardA.side !== cardB.side) {
-        matched = true;
-        cardA.matched = true;
-        cardB.matched = true;
-        state.pairsMatched += 1;
-        state.combo += 1;
-        state.maxCombo = Math.max(state.maxCombo, state.combo);
-        state.score += 20 + Math.min(state.combo, 10) * 5;
-        if (state.cards.every((c) => c.matched)) {
-          waveCleared = true;
-          state.wavesCleared += 1;
-          deadlineAt += MATCH_WAVE_BONUS_SEC * 1000;
-          // Promote the pre-dealt wave the client already has, then
-          // pre-deal the following one for the next transition.
-          state.cards =
-            state.nextCards.length > 0
-              ? state.nextCards
-              : dealWave(run.uid, state, run.deck_id ?? 'english_onet', now);
-          state.nextCards = dealWave(
-            run.uid,
-            state,
-            run.deck_id ?? 'english_onet',
-            now,
-            new Set(state.cards.map((c) => c.pairId))
-          );
-        }
-      } else {
-        state.combo = 0;
-        state.mismatches += 1;
-        deadlineAt -= MATCH_MISMATCH_PENALTY_SEC * 1000;
-      }
-
-      const gameOver = now >= deadlineAt;
-      if (gameOver) {
-        run.deadline_at = deadlineAt;
-        const { run: saved, summary } = finalizeRun(run, state, now, req);
-        return res.json({
-          ok: true,
-          matched,
-          flagged,
-          score: state.score,
-          combo: state.combo,
-          maxCombo: state.maxCombo,
-          pairsMatched: state.pairsMatched,
-          wavesCleared: state.wavesCleared,
-          timeLeftSec: 0,
-          deadlineAt: saved.deadline_at,
-          cards: cardsDto(state.cards),
-          nextCards: cardsDto(state.nextCards),
-          poolSize: state.poolSize,
-          seenInCycle: state.seenInCycle,
-          cycleReset: state.cycleReset,
-          waveCleared,
-          gameOver: true,
-          summary,
-        });
-      }
-
-      const saved = saveRun(run, state, { deadlineAt }, now);
-      return res.json({
-        ok: true,
-        matched,
-        flagged,
-        score: state.score,
-        combo: state.combo,
-        maxCombo: state.maxCombo,
-        pairsMatched: state.pairsMatched,
-        wavesCleared: state.wavesCleared,
-        timeLeftSec: Math.max(0, Math.ceil((deadlineAt - now) / 1000)),
-        deadlineAt: saved.deadline_at,
-        cards: cardsDto(state.cards),
-          nextCards: cardsDto(state.nextCards),
-          poolSize: state.poolSize,
-          seenInCycle: state.seenInCycle,
-          cycleReset: state.cycleReset,
-        waveCleared,
-        gameOver: false,
-        summary: null,
-      });
+      if (!verdict.gameOver) saveRun(run, state, { deadlineAt: run.deadline_at }, now);
+      return res.json(verdict);
     }
   );
 
+  /**
+   * Batched attempts: rapid taps are judged in ONE request (one auth
+   * check, one DB save) instead of a serialized round-trip per pair,
+   * which was the main perceived lag. Verdicts come back in order;
+   * processing stops at game over. Invalid entries get ok:false
+   * verdicts without failing the whole batch.
+   */
+  router.post(
+    '/game/arena/runs/:id/match-attempts',
+    requireVerifiedUser(),
+    (req: ArenaRequest, res) => {
+      const loaded = loadMatchRun(req, res);
+      if (!loaded) return;
+      const { run, state, now } = loaded;
+      const raw = (req.body as { attempts?: unknown } | undefined)?.attempts;
+      if (!Array.isArray(raw) || raw.length === 0) {
+        return fail(res, 400, 'ไม่มีรายการจับคู่');
+      }
+      const attempts = raw.slice(0, 12) as MatchAttemptBody[];
+      const verdicts: MatchVerdict[] = [];
+      let gameOver = false;
+      for (const attempt of attempts) {
+        const verdict = applyMatchAttempt(run, state, attempt ?? {}, now, req);
+        verdicts.push(verdict);
+        if (verdict.gameOver) {
+          gameOver = true;
+          break;
+        }
+      }
+      if (!gameOver) saveRun(run, state, { deadlineAt: run.deadline_at }, now);
+      return res.json({ ok: true, verdicts, gameOver });
+    }
+  );
 
   /* ---------- match resync (optimistic client recovery) ---------- */
 

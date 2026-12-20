@@ -107,7 +107,13 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
     }
     const instance = new DatabaseSync(targetPath);
     instance.exec('PRAGMA journal_mode = WAL;');
-    instance.exec('PRAGMA synchronous = FULL;');
+    // NORMAL (not FULL): with WAL this still survives process crashes and
+    // deploys; only an OS crash/power loss can drop the last transactions.
+    // FULL fsynced on every game flip and was a visible per-request cost
+    // on Render's disk.
+    instance.exec('PRAGMA synchronous = NORMAL;');
+    instance.exec('PRAGMA cache_size = -8000;');
+    instance.exec('PRAGMA temp_store = MEMORY;');
     instance.exec('PRAGMA foreign_keys = ON;');
     return instance;
   };

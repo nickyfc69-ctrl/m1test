@@ -1,4 +1,5 @@
 import { firebaseAuth } from './firebaseClient';
+import { getCachedIdToken } from './idTokenCache';
 import type { IllustrationType } from '../types/exam';
 
 /**
@@ -184,12 +185,19 @@ export interface AbandonArenaRunResponse {
 /** Error with the HTTP status attached so the UI can offer resync on 409. */
 export class ArenaRunError extends Error {
   readonly status: number | null;
+  /** Machine code from the server, e.g. RUN_NOT_FOUND for a lost run. */
+  readonly code: string | null;
 
-  constructor(message: string, status: number | null = null) {
+  constructor(message: string, status: number | null = null, code: string | null = null) {
     super(message);
     this.name = 'ArenaRunError';
     this.status = status;
+    this.code = code;
   }
+}
+
+export function isRunNotFoundError(err: unknown): boolean {
+  return err instanceof ArenaRunError && (err.code === 'RUN_NOT_FOUND' || err.status === 404);
 }
 
 function thaiMessageForStatus(status: number, serverError?: string): string {
@@ -221,7 +229,7 @@ export function warmArenaConnection(): void {
   warmPromise = (async () => {
     try {
       const user = firebaseAuth.currentUser;
-      if (user) await user.getIdToken();
+      if (user) await getCachedIdToken(user);
       await fetch('/api/health', { method: 'GET', credentials: 'include' });
     } catch {
       /* best-effort warm-up only */
@@ -245,32 +253,41 @@ async function postArenaRun<T extends { ok: boolean }>(
       'โหมดเกมนี้ต้องเข้าสู่ระบบก่อน กรุณาเข้าสู่ระบบแล้วลองอีกครั้ง'
     );
   }
-  let idToken: string;
-  try {
-    idToken = await user.getIdToken();
-  } catch {
-    throw new ArenaRunError('ยืนยันตัวตนไม่สำเร็จ กรุณาเข้าสู่ระบบใหม่แล้วลองอีกครั้ง');
-  }
-  let res: Response;
-  try {
-    res = await fetch(path, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SmartM1Client',
-        Authorization: `Bearer ${idToken}`,
-      },
-      credentials: 'include',
-      keepalive: true,
-      body: JSON.stringify(body),
-    });
-  } catch {
-    throw new ArenaRunError(
-      'เชื่อมต่อเซิร์ฟเวอร์เกมไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่'
-    );
+
+  const attemptFetch = async (forceRefresh: boolean): Promise<Response> => {
+    let idToken: string;
+    try {
+      idToken = await getCachedIdToken(user, { forceRefresh });
+    } catch {
+      throw new ArenaRunError('ยืนยันตัวตนไม่สำเร็จ กรุณาเข้าสู่ระบบใหม่แล้วลองอีกครั้ง');
+    }
+    try {
+      return await fetch(path, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SmartM1Client',
+          Authorization: `Bearer ${idToken}`,
+        },
+        credentials: 'include',
+        keepalive: true,
+        body: JSON.stringify(body),
+      });
+    } catch {
+      throw new ArenaRunError(
+        'เชื่อมต่อเซิร์ฟเวอร์เกมไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่'
+      );
+    }
+  };
+
+  let res = await attemptFetch(false);
+  // A cached token can be rejected after a server restart/clock shift:
+  // force one fresh token and retry instead of failing the flip.
+  if (res.status === 401) {
+    res = await attemptFetch(true);
   }
   const data = (await res.json().catch(() => null)) as
-    | (T & { error?: string; message?: string })
+    | (T & { error?: string; message?: string; code?: string })
     | null;
   if (!res.ok || !data || data.ok === false) {
     const serverError =
@@ -286,7 +303,8 @@ async function postArenaRun<T extends { ok: boolean }>(
       opts?.preferServerError && serverError
         ? serverError
         : thaiMessageForStatus(res.status, serverError),
-      res.status
+      res.status,
+      typeof data?.code === 'string' ? data.code : null
     );
   }
   return data;
@@ -560,17 +578,7 @@ export async function heartBoostArenaRun(
   return { ok: true, state: normalizeState(data.state as RawState, prevState) };
 }
 
-export async function matchAttemptArenaRun(
-  runId: string,
-  cardA: string,
-  cardB: string,
-  clientAttemptAt: number = Date.now()
-): Promise<MatchAttemptResponse> {
-  const data = await postArenaRun<MatchAttemptResponse>(
-    `/api/game/arena/runs/${encodeURIComponent(runId)}/match-attempt`,
-    { cardA, cardB, clientAttemptAt }
-  );
-  if (typeof data.matched !== 'boolean') throw malformed();
+function normalizeMatchVerdict(data: MatchAttemptResponse): MatchAttemptResponse {
   return {
     ...data,
     flagged: Boolean(data.flagged),
@@ -593,6 +601,47 @@ export async function matchAttemptArenaRun(
     gameOver: Boolean(data.gameOver),
     summary: normalizeSummary(data.summary, 'match'),
   };
+}
+
+export async function matchAttemptArenaRun(
+  runId: string,
+  cardA: string,
+  cardB: string,
+  clientAttemptAt: number = Date.now()
+): Promise<MatchAttemptResponse> {
+  const data = await postArenaRun<MatchAttemptResponse>(
+    `/api/game/arena/runs/${encodeURIComponent(runId)}/match-attempt`,
+    { cardA, cardB, clientAttemptAt }
+  );
+  if (typeof data.matched !== 'boolean') throw malformed();
+  return normalizeMatchVerdict(data);
+}
+
+export interface MatchAttemptInput {
+  cardA: string;
+  cardB: string;
+  clientAttemptAt: number;
+}
+
+/**
+ * Batched match attempts: rapid taps are judged in ONE request instead
+ * of a serialized round-trip per pair. Verdicts return in tap order;
+ * entries the server rejected individually come back as null.
+ */
+export async function matchAttemptsArenaRun(
+  runId: string,
+  attempts: MatchAttemptInput[]
+): Promise<(MatchAttemptResponse | null)[]> {
+  const data = await postArenaRun<{
+    ok: true;
+    verdicts: (MatchAttemptResponse & { ok: boolean })[];
+  }>(`/api/game/arena/runs/${encodeURIComponent(runId)}/match-attempts`, {
+    attempts,
+  });
+  if (!Array.isArray(data.verdicts)) throw malformed();
+  return data.verdicts.map((v) =>
+    v && v.ok && typeof v.matched === 'boolean' ? normalizeMatchVerdict(v) : null
+  );
 }
 
 export async function finishArenaRun(

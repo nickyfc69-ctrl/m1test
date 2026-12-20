@@ -33,6 +33,8 @@ import {
   type BombStatementOut,
   type PracticeGameDeps,
 } from './practiceGameRoutes.ts';
+import { checkDailyPretestGate, dailyPretestBlockedBody } from './dailyPretest.ts';
+
 import {
   grantEconomyReward,
   ensureEconomySchema,
@@ -150,6 +152,15 @@ export function ensureBombRunSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_bomb_runs_uid_status ON bomb_runs (uid, status);
   `);
+  try {
+    db.prepare(
+      `DELETE FROM bomb_runs
+       WHERE status != 'playing'
+         AND COALESCE(finished_at, last_activity_at) < ?`
+    ).run(Date.now() - 7 * 24 * 60 * 60 * 1000);
+  } catch {
+    /* best-effort cleanup */
+  }
 }
 
 interface BombRunRow {
@@ -437,7 +448,7 @@ export function registerBombRunRoutes(router: Router, deps: BombRunDeps): void {
     const run = getRun(db, String(req.params.id ?? ''));
     if (!run || run.uid !== principal.id) {
       // 404 for both missing and someone else's run: do not leak existence.
-      res.status(404).json({ ok: false, error: 'ไม่พบรอบการเล่นนี้' });
+      res.status(404).json({ ok: false, error: 'ไม่พบรอบการเล่นนี้', code: 'RUN_NOT_FOUND' });
       return null;
     }
     expireIfIdle(db, run, Date.now());
@@ -450,6 +461,10 @@ export function registerBombRunRoutes(router: Router, deps: BombRunDeps): void {
       return res.status(401).json({ ok: false, error: 'กรุณาเข้าสู่ระบบก่อนเล่น' });
     }
     const now = Date.now();
+    const pretestGate = checkDailyPretestGate(db, principal, now);
+    if (pretestGate.blocked) {
+      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+    }
     if (rateLimited('start', principal.id, START_RATE_LIMIT_PER_MIN, now)) {
       logAudit({
         actorUserId: principal.id,

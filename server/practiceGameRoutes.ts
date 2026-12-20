@@ -21,6 +21,8 @@
  */
 import type { Request, RequestHandler, Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
+import { checkDailyPretestGate, dailyPretestBlockedBody } from './dailyPretest.ts';
+
 
 export interface PracticePrincipal {
   id: string;
@@ -351,6 +353,10 @@ export function registerPracticeGameRoutes(router: Router, deps: PracticeGameDep
       return res.status(401).json({ ok: false, error: 'กรุณาเข้าสู่ระบบก่อนเล่น' });
     }
     const now = Date.now();
+    const pretestGate = checkDailyPretestGate(db, principal, now);
+    if (pretestGate.blocked) {
+      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+    }
     const recent = (hits.get(principal.id) ?? []).filter((t) => now - t < 60_000);
     if (recent.length >= RATE_LIMIT_PER_MIN) {
       logAudit({

@@ -17,9 +17,11 @@ import {
   ArenaRunCard,
   ArenaRunSummary,
   DEFAULT_ARENA_REWARD_RULES,
+  MatchAttemptResponse,
   abandonArenaRun,
   finishArenaRun,
-  matchAttemptArenaRun,
+  isRunNotFoundError,
+  matchAttemptsArenaRun,
   startArenaRun,
   syncMatchArenaRun,
   warmArenaConnection,
@@ -114,6 +116,15 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
   const lastExpiryFinishRef = useRef<number>(0);
   const wrongTimerRef = useRef<number | null>(null);
   const attemptQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const batchRef = useRef<
+    { first: ArenaRunCard; second: ArenaRunCard; clientAttemptAt: number }[]
+  >([]);
+  const batchTimerRef = useRef<number | null>(null);
+  const autoRestartRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
+  const lastActivityRef = useRef<number>(Date.now());
+  const recoverRef = useRef<() => void>(() => undefined);
+  const flushBatchRef = useRef<() => void>(() => undefined);
+  const [runLost, setRunLost] = useState<boolean>(false);
   const pendingCountRef = useRef<number>(0);
   const flashTimerRef = useRef<number | null>(null);
 
@@ -180,6 +191,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
     setActionError(null);
     try {
       // Let queued optimistic attempts land first so the summary counts them.
+      flushBatchRef.current();
       await attemptQueueRef.current.catch(() => undefined);
       if (finishedRef.current) return;
       const { summary } = await finishArenaRun(runIdRef.current, 'match');
@@ -187,6 +199,12 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
       showSummary(summary, deckId);
     } catch (err) {
       if (!mountedRef.current) return;
+      if (isRunNotFoundError(err)) {
+        // Run vanished server-side (deploy replaced the instance):
+        // start a fresh run instead of looping on finish-sync.
+        recoverRef.current();
+        return;
+      }
       setActionError(errorMessage(err, 'จบรอบบนเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองอีกครั้ง'));
     } finally {
       if (mountedRef.current) setBusy(false);
@@ -194,7 +212,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
   }, [busy, deckId, showSummary]);
 
   const startRun = useCallback(
-    async (targetDeckId: MatchDeckId) => {
+    async (targetDeckId: MatchDeckId, notice?: string) => {
       const generation = ++startGenerationRef.current;
       const prevRunId = runIdRef.current;
       const prevFinished = finishedRef.current;
@@ -203,6 +221,11 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
       finishedRef.current = false;
       setSelectedCardId(null);
       setPendingCardIds([]);
+      batchRef.current = [];
+      if (batchTimerRef.current !== null) {
+        window.clearTimeout(batchTimerRef.current);
+        batchTimerRef.current = null;
+      }
       pendingCountRef.current = 0;
       setWrongCardIds([]);
       setFlashSuccessIds([]);
@@ -243,9 +266,13 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
         setWavesCleared(res.state.wavesCleared);
         setRewardRules(res.rewardRules);
         applyClock(res.state.deadlineAt, res.state.timeLeftSec);
-        if (res.cycleReset) {
+        if (notice) {
+          setBannerNote(notice);
+        } else if (res.cycleReset) {
           setBannerNote('เล่นครบทุกคู่ในเด็คนี้แล้ว! เริ่มรอบใหม่โดยเว้นคู่ที่เพิ่งเล่น');
         }
+        setRunLost(false);
+        lastActivityRef.current = Date.now();
         playMatchStartSound();
         setPhase('PLAYING');
       } catch (err) {
@@ -319,126 +346,219 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
   };
 
   /**
-   * Optimistic flips: tapping never waits on the network. The pair is
-   * marked pending instantly and the server verdict is queued in the
-   * background (sequential, so ordering is preserved); score/time/board
-   * reconcile from each response. The next wave is already preloaded
-   * (nextCards), so a cleared board swaps with no extra round-trip.
+   * The server lost this run (deploy replaced the instance/disk).
+   * Seamlessly start a fresh run on the same deck with a notice instead
+   * of dead-ending on an error; bounded so a persistently broken server
+   * cannot loop restarts forever.
    */
-  const enqueueAttempt = useCallback(
-    (firstCard: ArenaRunCard, secondCard: ArenaRunCard, forRunId: string, generation: number) => {
-      const clientAttemptAt = Date.now();
-      pendingCountRef.current += 1;
-      setPendingCardIds((prev) => [...prev, firstCard.cardId, secondCard.cardId]);
-      const task = async () => {
-        try {
-          const res = await matchAttemptArenaRun(
-            forRunId,
-            firstCard.cardId,
-            secondCard.cardId,
-            clientAttemptAt
+  const recoverLostRun = useCallback(() => {
+    const now = Date.now();
+    const auto = autoRestartRef.current;
+    if (auto.count >= 3 || now - auto.lastAt < 5000) {
+      setRunLost(true);
+      setActionError(
+        'เซิร์ฟเวอร์หารอบเกมนี้ไม่พบ (อาจเพิ่งอัปเดตระบบ) กดเริ่มรอบใหม่เพื่อเล่นต่อ'
+      );
+      return;
+    }
+    auto.count += 1;
+    auto.lastAt = now;
+    setActionError(null);
+    void startRun(
+      deckId,
+      'เซิร์ฟเวอร์เพิ่งอัปเดตระบบ รอบเดิมหายไป เริ่มรอบใหม่ให้อัตโนมัติแล้ว เล่นต่อได้เลย!'
+    );
+  }, [deckId, startRun]);
+  recoverRef.current = recoverLostRun;
+
+  // Keep the connection warm while playing so a flip never pays a
+  // cold-connection cost after a thinking pause.
+  useEffect(() => {
+    if (phase !== 'PLAYING') return;
+    const interval = window.setInterval(() => {
+      if (Date.now() - lastActivityRef.current >= 25_000) {
+        lastActivityRef.current = Date.now();
+        void fetch('/api/health', { method: 'GET', credentials: 'include' }).catch(
+          () => undefined
+        );
+      }
+    }, 15_000);
+    return () => window.clearInterval(interval);
+  }, [phase]);
+
+  const applyVerdict = useCallback(
+    (
+      res: MatchAttemptResponse,
+      firstCard: ArenaRunCard,
+      secondCard: ArenaRunCard
+    ) => {
+      setScore((prevScore) => {
+        const gained = res.score - prevScore;
+        if (res.matched && !res.waveCleared) {
+          setBannerNote(
+            res.combo >= 3
+              ? `คอมโบสายฟ้า x${res.combo}!${gained > 0 ? ` +${gained} คะแนน` : ''}`
+              : `จับคู่ถูกต้อง!${gained > 0 ? ` +${gained} คะแนน` : ''}`
           );
-          if (!mountedRef.current || generation !== startGenerationRef.current) return;
-          setScore((prevScore) => {
-            const gained = res.score - prevScore;
-            if (res.matched && !res.waveCleared) {
-              setBannerNote(
-                res.combo >= 3
-                  ? `คอมโบสายฟ้า x${res.combo}!${gained > 0 ? ` +${gained} คะแนน` : ''}`
-                  : `จับคู่ถูกต้อง!${gained > 0 ? ` +${gained} คะแนน` : ''}`
-              );
-            }
-            return res.score;
-          });
-          setCombo(res.combo);
-          setMaxCombo(res.maxCombo);
-          setPairsMatched(res.pairsMatched);
-          setWavesCleared(res.wavesCleared);
-          if (res.poolSize > 0) setPoolSize(res.poolSize);
-          setSeenInCycle(res.seenInCycle);
-          applyClock(res.deadlineAt, res.timeLeftSec);
-          if (res.nextCards) setNextCards(res.nextCards);
-
-          if (res.waveCleared) {
-            // Swap to the server's current wave (the one preloaded as
-            // nextCards) immediately; no fetch needed.
-            setCards(res.cards ?? []);
-            playVictoryFanfare();
-            setBannerNote(
-              res.cycleReset
-                ? 'เล่นครบทุกคู่ในเด็คนี้แล้ว! เริ่มรอบใหม่โดยเว้นคู่ที่เพิ่งเล่น'
-                : 'เคลียร์กระดานสำเร็จ! กระดานถัดไปโหลดไว้ล่วงหน้าแล้ว +เวลาให้แล้ว'
-            );
-          } else if (res.cards) {
-            const matchedById = new Map(res.cards.map((c) => [c.cardId, c.matched]));
-            setCards((prev) =>
-              prev.map((c) =>
-                matchedById.has(c.cardId) ? { ...c, matched: matchedById.get(c.cardId)! } : c
-              )
-            );
-          }
-
-          if (res.matched) {
-            playMatchCombo(res.combo);
-            if (res.combo >= 3) playStreakSound(res.combo);
-            setFlashSuccessIds([firstCard.cardId, secondCard.cardId]);
-            if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
-            flashTimerRef.current = window.setTimeout(() => setFlashSuccessIds([]), 340);
-          } else {
-            playWrongBuzz();
-            setWrongCardIds([firstCard.cardId, secondCard.cardId]);
-            setBannerNote('ยังไม่ตรงคู่นะ! ลองอ่านคำอีกครั้ง (เวลาลดตามกติกาเซิร์ฟเวอร์)');
-            if (wrongTimerRef.current !== null) window.clearTimeout(wrongTimerRef.current);
-            wrongTimerRef.current = window.setTimeout(() => setWrongCardIds([]), 340);
-          }
-          if (res.flagged) {
-            setBannerNote('เซิร์ฟเวอร์บันทึกการจับคู่ครั้งนี้ไว้เพื่อตรวจสอบความเร็ว');
-          }
-          if (res.gameOver) {
-            if (res.summary) {
-              showSummary(res.summary, deckId);
-            } else {
-              void finishRun();
-            }
-          }
-        } catch (err) {
-          if (!mountedRef.current || generation !== startGenerationRef.current) return;
-          // Response may have been lost after the server processed it:
-          // resync authoritative state instead of leaving the board stuck.
-          try {
-            const sync = await syncMatchArenaRun(forRunId);
-            if (!mountedRef.current || generation !== startGenerationRef.current) return;
-            setScore(sync.score);
-            setCombo(sync.combo);
-            setMaxCombo(sync.maxCombo);
-            setPairsMatched(sync.pairsMatched);
-            setWavesCleared(sync.wavesCleared);
-            if (sync.poolSize > 0) setPoolSize(sync.poolSize);
-            setSeenInCycle(sync.seenInCycle);
-            applyClock(sync.deadlineAt, sync.timeLeftSec);
-            if (sync.cards) setCards(sync.cards);
-            if (sync.nextCards) setNextCards(sync.nextCards);
-            setActionError(null);
-            setBannerNote('ซิงก์สถานะจากเซิร์ฟเวอร์แล้ว เล่นต่อได้เลย');
-            if (sync.gameOver && sync.summary) showSummary(sync.summary, deckId);
-          } catch {
-            if (!mountedRef.current) return;
-            setActionError(
-              errorMessage(err, 'ซิงก์การจับคู่กับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต')
-            );
-          }
-        } finally {
-          pendingCountRef.current = Math.max(0, pendingCountRef.current - 1);
-          if (mountedRef.current) {
-            setPendingCardIds((prev) =>
-              prev.filter((id) => id !== firstCard.cardId && id !== secondCard.cardId)
-            );
-          }
         }
-      };
-      attemptQueueRef.current = attemptQueueRef.current.then(task, task);
+        return res.score;
+      });
+      setCombo(res.combo);
+      setMaxCombo(res.maxCombo);
+      setPairsMatched(res.pairsMatched);
+      setWavesCleared(res.wavesCleared);
+      if (res.poolSize > 0) setPoolSize(res.poolSize);
+      setSeenInCycle(res.seenInCycle);
+      applyClock(res.deadlineAt, res.timeLeftSec);
+      if (res.nextCards) setNextCards(res.nextCards);
+
+      if (res.waveCleared) {
+        // Swap to the server's current wave (the one preloaded as
+        // nextCards) immediately; no fetch needed.
+        setCards(res.cards ?? []);
+        playVictoryFanfare();
+        setBannerNote(
+          res.cycleReset
+            ? 'เล่นครบทุกคู่ในเด็คนี้แล้ว! เริ่มรอบใหม่โดยเว้นคู่ที่เพิ่งเล่น'
+            : 'เคลียร์กระดานสำเร็จ! กระดานถัดไปโหลดไว้ล่วงหน้าแล้ว +เวลาให้แล้ว'
+        );
+      } else if (res.cards) {
+        const matchedById = new Map(res.cards.map((c) => [c.cardId, c.matched]));
+        setCards((prev) =>
+          prev.map((c) =>
+            matchedById.has(c.cardId) ? { ...c, matched: matchedById.get(c.cardId)! } : c
+          )
+        );
+      } else if (res.matched) {
+        // Slim verdict (no board payload): mark the pair locally.
+        setCards((prev) =>
+          prev.map((c) =>
+            c.cardId === firstCard.cardId || c.cardId === secondCard.cardId
+              ? { ...c, matched: true }
+              : c
+          )
+        );
+      }
+
+      if (res.matched) {
+        playMatchCombo(res.combo);
+        if (res.combo >= 3) playStreakSound(res.combo);
+        setFlashSuccessIds([firstCard.cardId, secondCard.cardId]);
+        if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = window.setTimeout(() => setFlashSuccessIds([]), 340);
+      } else {
+        playWrongBuzz();
+        setWrongCardIds([firstCard.cardId, secondCard.cardId]);
+        setBannerNote('ยังไม่ตรงคู่นะ! ลองอ่านคำอีกครั้ง (เวลาลดตามกติกาเซิร์ฟเวอร์)');
+        if (wrongTimerRef.current !== null) window.clearTimeout(wrongTimerRef.current);
+        wrongTimerRef.current = window.setTimeout(() => setWrongCardIds([]), 340);
+      }
+      if (res.flagged) {
+        setBannerNote('เซิร์ฟเวอร์บันทึกการจับคู่ครั้งนี้ไว้เพื่อตรวจสอบความเร็ว');
+      }
+      if (res.gameOver) {
+        if (res.summary) {
+          showSummary(res.summary, deckId);
+        } else {
+          void finishRun();
+        }
+      }
     },
     [applyClock, deckId, finishRun, showSummary]
+  );
+
+  /**
+   * Optimistic flips, batched: tapping never waits on the network. Pairs
+   * tapped within a short window are judged in ONE request (one auth
+   * check, one DB save) instead of a serialized round-trip per pair —
+   * that queue was the main perceived lag. Score/time/board reconcile
+   * from each verdict in tap order.
+   */
+  const flushBatch = useCallback(() => {
+    if (batchTimerRef.current !== null) {
+      window.clearTimeout(batchTimerRef.current);
+      batchTimerRef.current = null;
+    }
+    const batch = batchRef.current;
+    if (batch.length === 0) return;
+    batchRef.current = [];
+    const forRunId = runIdRef.current;
+    const generation = startGenerationRef.current;
+    if (!forRunId) return;
+    lastActivityRef.current = Date.now();
+    const task = async () => {
+      try {
+        const verdicts = await matchAttemptsArenaRun(
+          forRunId,
+          batch.map((b) => ({
+            cardA: b.first.cardId,
+            cardB: b.second.cardId,
+            clientAttemptAt: b.clientAttemptAt,
+          }))
+        );
+        if (!mountedRef.current || generation !== startGenerationRef.current) return;
+        verdicts.forEach((verdict, i) => {
+          if (verdict) applyVerdict(verdict, batch[i].first, batch[i].second);
+        });
+      } catch (err) {
+        if (!mountedRef.current || generation !== startGenerationRef.current) return;
+        if (isRunNotFoundError(err)) {
+          recoverLostRun();
+          return;
+        }
+        // Response may have been lost after the server processed it:
+        // resync authoritative state instead of leaving the board stuck.
+        try {
+          const sync = await syncMatchArenaRun(forRunId);
+          if (!mountedRef.current || generation !== startGenerationRef.current) return;
+          setScore(sync.score);
+          setCombo(sync.combo);
+          setMaxCombo(sync.maxCombo);
+          setPairsMatched(sync.pairsMatched);
+          setWavesCleared(sync.wavesCleared);
+          if (sync.poolSize > 0) setPoolSize(sync.poolSize);
+          setSeenInCycle(sync.seenInCycle);
+          applyClock(sync.deadlineAt, sync.timeLeftSec);
+          if (sync.cards) setCards(sync.cards);
+          if (sync.nextCards) setNextCards(sync.nextCards);
+          setActionError(null);
+          setBannerNote('ซิงก์สถานะจากเซิร์ฟเวอร์แล้ว เล่นต่อได้เลย');
+          if (sync.gameOver && sync.summary) showSummary(sync.summary, deckId);
+        } catch (syncErr) {
+          if (!mountedRef.current) return;
+          if (isRunNotFoundError(syncErr)) {
+            recoverLostRun();
+            return;
+          }
+          setActionError(
+            errorMessage(err, 'ซิงก์การจับคู่กับเซิร์ฟเวอร์ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต')
+          );
+        }
+      } finally {
+        pendingCountRef.current = Math.max(0, pendingCountRef.current - batch.length);
+        if (mountedRef.current) {
+          const doneIds = new Set(batch.flatMap((b) => [b.first.cardId, b.second.cardId]));
+          setPendingCardIds((prev) => prev.filter((id) => !doneIds.has(id)));
+        }
+      }
+    };
+    attemptQueueRef.current = attemptQueueRef.current.then(task, task);
+  }, [applyClock, applyVerdict, deckId, recoverLostRun, showSummary]);
+  flushBatchRef.current = flushBatch;
+
+  const enqueueAttempt = useCallback(
+    (firstCard: ArenaRunCard, secondCard: ArenaRunCard) => {
+      batchRef.current.push({ first: firstCard, second: secondCard, clientAttemptAt: Date.now() });
+      pendingCountRef.current += 1;
+      setPendingCardIds((prev) => [...prev, firstCard.cardId, secondCard.cardId]);
+      lastActivityRef.current = Date.now();
+      if (batchRef.current.length >= 4) {
+        flushBatch();
+      } else if (batchTimerRef.current === null) {
+        batchTimerRef.current = window.setTimeout(() => flushBatch(), 90);
+      }
+    },
+    [flushBatch]
   );
 
   const handleCardTap = (card: ArenaRunCard) => {
@@ -461,7 +581,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
     // Instant local feedback; server verdict reconciles in background.
     setSelectedCardId(null);
     setActionError(null);
-    enqueueAttempt(firstCard, card, runId, startGenerationRef.current);
+    enqueueAttempt(firstCard, card);
   };
 
   if (phase === 'ERROR') {
@@ -705,10 +825,10 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
           <button
             type="button"
             disabled={busy}
-            onClick={() => void finishRun()}
+            onClick={() => (runLost ? void startRun(deckId) : void finishRun())}
             className="min-h-[38px] rounded-lg border border-rose-300 bg-white px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap"
           >
-            จบรอบเพื่อซิงก์สรุปผล
+            {runLost ? 'เริ่มรอบใหม่' : 'จบรอบเพื่อซิงก์สรุปผล'}
           </button>
         </div>
       )}

@@ -12,6 +12,8 @@ import type { Request, RequestHandler, Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { awardPvpMatchRewards, consumeMatchPowerup } from './economyRoutes.ts';
 import type { AiBotLevel } from './economyRoutes.ts';
+import { checkDailyPretestGate, dailyPretestBlockedBody } from './dailyPretest.ts';
+
 
 export interface PvpPrincipal {
   id: string;
@@ -844,6 +846,10 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
   // POST /api/pvp/matches — create a server-authoritative match (creator = host).
   router.post('/pvp/matches', requireVerifiedUser(), (req: PvpRequest, res) => {
     const principal = req.verifiedPrincipal!;
+    const pretestGate = checkDailyPretestGate(db, principal);
+    if (pretestGate.blocked) {
+      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+    }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const mode = body.mode as PvpMode;
     if (!MODES.has(mode)) return fail(res, 400, 'Invalid mode');
@@ -1014,6 +1020,10 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
     }
 
     if (match.mode === '1v1' && match.status === 'waiting' && principal.id !== match.host_uid) {
+      const pretestGate = checkDailyPretestGate(db, principal, now);
+      if (pretestGate.blocked) {
+        return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+      }
       const activeHumans = getPlayers(match.id).filter((p) => !p.is_bot && !p.left_flag).length;
       if (activeHumans >= 2) return fail(res, 409, 'Room is full');
       insertPlayer({
@@ -1041,6 +1051,10 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
       return res.json({ ok: true, state: buildState(match, principal.id, now) });
     }
     if (match.status === 'finished') return fail(res, 409, 'Match already finished');
+    const pretestGate = checkDailyPretestGate(db, principal, now);
+    if (pretestGate.blocked) {
+      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+    }
     const activeHumans = getPlayers(match.id).filter((p) => !p.is_bot && !p.left_flag);
     if (match.mode !== '1v1' || activeHumans.length !== 2) {
       return fail(res, 409, 'Match needs 2 players before starting');

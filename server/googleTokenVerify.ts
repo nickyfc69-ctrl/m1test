@@ -18,14 +18,18 @@ let certCache: CertCache | null = null;
 const FIREBASE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
+let cachedProjectId: string | null = null;
+
 function getFirebaseProjectId(): string {
+  if (cachedProjectId) return cachedProjectId;
   const configPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
   const raw = fs.readFileSync(configPath, 'utf8');
   const parsed = JSON.parse(raw) as { projectId?: string };
   if (!parsed.projectId) {
     throw new Error('Firebase projectId is missing in firebase-applet-config.json');
   }
-  return parsed.projectId;
+  cachedProjectId = parsed.projectId;
+  return cachedProjectId;
 }
 
 async function fetchGooglePublicCerts(): Promise<Record<string, string>> {

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { AccountStatus, UserRole } from './db.ts';
@@ -25,6 +26,21 @@ interface CachedPrincipal {
 let cachedConfig: FirebaseConfigLite | null = null;
 const principalCache = new Map<string, CachedPrincipal>();
 const PRINCIPAL_CACHE_TTL_MS = 5000;
+/**
+ * Whole-token principal cache: game clients send many requests per minute
+ * with the same ID token. Without this, every request paid RSA verify and,
+ * once the 5s uid cache lapsed, two Firestore REST fetches (users+admins)
+ * before the game logic even ran — the main per-flip latency. Keyed by
+ * SHA-256 of the token (never the raw token), 30s TTL, so account
+ * suspension still takes effect within half a minute.
+ */
+const tokenPrincipalCache = new Map<string, CachedPrincipal>();
+const TOKEN_PRINCIPAL_CACHE_TTL_MS = 30_000;
+const TOKEN_PRINCIPAL_CACHE_MAX = 500;
+
+function tokenCacheKey(idToken: string): string {
+  return crypto.createHash('sha256').update(idToken).digest('hex');
+}
 
 function loadFirebaseAppletConfig(): FirebaseConfigLite {
   if (cachedConfig) return cachedConfig;
@@ -81,10 +97,18 @@ export async function resolveFirebaseBearerPrincipal(
     tokenVerifier?: typeof verifyFirebaseGoogleIdToken;
   } = {}
 ): Promise<VerifiedExamPrincipal> {
+  const now = Date.now();
+  const cacheKey = tokenCacheKey(idToken);
+  if (!options.bypassCache) {
+    const cachedByToken = tokenPrincipalCache.get(cacheKey);
+    if (cachedByToken && cachedByToken.expiresAtMs > now) {
+      return cachedByToken.principal;
+    }
+  }
+
   const verifier = options.tokenVerifier ?? verifyFirebaseGoogleIdToken;
   const verified = await verifier(idToken);
 
-  const now = Date.now();
   if (!options.bypassCache) {
     const cached = principalCache.get(verified.sub);
     if (cached && cached.expiresAtMs > now) {
@@ -138,11 +162,33 @@ export async function resolveFirebaseBearerPrincipal(
     principal,
     expiresAtMs: now + PRINCIPAL_CACHE_TTL_MS,
   });
+  if (tokenPrincipalCache.size >= TOKEN_PRINCIPAL_CACHE_MAX) {
+    // Drop expired first, then oldest insertions (Map preserves order).
+    for (const [key, entry] of tokenPrincipalCache) {
+      if (entry.expiresAtMs <= now) tokenPrincipalCache.delete(key);
+    }
+    while (tokenPrincipalCache.size >= TOKEN_PRINCIPAL_CACHE_MAX) {
+      const oldest = tokenPrincipalCache.keys().next().value;
+      if (oldest === undefined) break;
+      tokenPrincipalCache.delete(oldest);
+    }
+  }
+  tokenPrincipalCache.set(cacheKey, {
+    principal,
+    expiresAtMs: now + TOKEN_PRINCIPAL_CACHE_TTL_MS,
+  });
 
   return principal;
 }
 
 export function clearVerifiedPrincipalCache(uid?: string): void {
-  if (uid) principalCache.delete(uid);
-  else principalCache.clear();
+  if (uid) {
+    principalCache.delete(uid);
+    for (const [key, entry] of tokenPrincipalCache) {
+      if (entry.principal.id === uid) tokenPrincipalCache.delete(key);
+    }
+  } else {
+    principalCache.clear();
+    tokenPrincipalCache.clear();
+  }
 }

@@ -148,6 +148,12 @@ import {
   StudyPlanner90View,
 } from './views/V30ModulesView';
 import { AuthView } from './views/AuthView';
+import {
+  DailyPretestBanner,
+  DailyPretestLockedScreen,
+  DailyPretestRunner,
+  useDailyPretestStatus,
+} from './components/DailyPretestGate';
 import { AccountSecurityView } from './views/AccountSecurityView';
 import { GameArenaView } from './views/GameArenaView';
 
@@ -2101,6 +2107,20 @@ export default function App() {
     setMobileMenuOpen(false);
   };
 
+  // Daily Pretest gate (students): banner/card + locked gated modules
+  // after gate time until passed. Server enforces starts regardless.
+  const { status: dailyPretestStatus, refresh: refreshDailyPretest } = useDailyPretestStatus(
+    Boolean(authUser && authUser.role === 'STUDENT')
+  );
+  const dailyPretestBlocked = Boolean(dailyPretestStatus?.blocked);
+  const GATED_MODULES: ModuleKey[] = [
+    'game_arena',
+    'exam_center',
+    'exam',
+    'practice',
+    'speed_training',
+  ];
+
   // Loading state while verifying HttpOnly session cookie with server
   if (!authChecked) {
     return (
@@ -2561,6 +2581,23 @@ export default function App() {
             />
           ) : (
             <>
+              {authUser.role === 'STUDENT' && activeModule !== 'daily_pretest' && (
+                <DailyPretestBanner
+                  status={dailyPretestStatus}
+                  onGoPretest={() => handleNavigate('daily_pretest')}
+                />
+              )}
+
+              {dailyPretestBlocked &&
+                dailyPretestStatus &&
+                GATED_MODULES.includes(activeModule) && (
+                  <DailyPretestLockedScreen
+                    status={dailyPretestStatus}
+                    onGoPretest={() => handleNavigate('daily_pretest')}
+                    onUnlocked={refreshDailyPretest}
+                  />
+                )}
+
               {activeModule === 'dashboard' && isModuleAllowedForRole('dashboard', authUser.role) && (
                 <DashboardView
                   db={db}
@@ -2578,7 +2615,7 @@ export default function App() {
                 />
               )}
 
-              {activeModule === 'game_arena' && isModuleAllowedForRole('game_arena', authUser.role) && (
+              {activeModule === 'game_arena' && !dailyPretestBlocked && isModuleAllowedForRole('game_arena', authUser.role) && (
                 <GameArenaView
                   userId={authUser.id}
                   studentName={db.profile.name}
@@ -2587,11 +2624,14 @@ export default function App() {
               )}
 
               {activeModule === 'daily_pretest' && isModuleAllowedForRole('daily_pretest', authUser.role) && (
-                <DailyPretestView
-                  db={db}
-                  onUpdateDailyPretest={handleUpdateDailyPretest}
-                  onStartDailyPretest={handleStartDailyPretest}
-                />
+                <div className="space-y-6">
+                  <DailyPretestRunner onStatusChange={refreshDailyPretest} />
+                  <DailyPretestView
+                    db={db}
+                    onUpdateDailyPretest={handleUpdateDailyPretest}
+                    onStartDailyPretest={handleStartDailyPretest}
+                  />
+                </div>
               )}
 
               {activeModule === 'study_planner' && isModuleAllowedForRole('study_planner', authUser.role) && (
@@ -2609,6 +2649,7 @@ export default function App() {
                 activeModule === 'exam' ||
                 activeModule === 'practice' ||
                 activeModule === 'speed_training') &&
+                !dailyPretestBlocked &&
                 isModuleAllowedForRole(activeModule, authUser.role) && (
                   <ExamCenterView
                     key={activeModule}

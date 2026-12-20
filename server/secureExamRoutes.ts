@@ -79,6 +79,12 @@ import { registerPvpMatchRoutes } from './pvpMatchRoutes.ts';
 import { registerPracticeGameRoutes } from './practiceGameRoutes.ts';
 import { registerBombRunRoutes } from './bombRunRoutes.ts';
 import { registerArenaRunRoutes } from './arenaRunRoutes.ts';
+import {
+  checkDailyPretestGate,
+  dailyPretestBlockedBody,
+  registerDailyPretestRoutes,
+} from './dailyPretest.ts';
+import { registerCurfewRoutes } from './curfew.ts';
 import { grantExamReward, registerEconomyRoutes } from './economyRoutes.ts';
 
 interface SecureExamRequest extends Request {
@@ -1318,6 +1324,11 @@ export function createSecureExamRouter(
 
   registerArenaRunRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
 
+  /* ==================== DAILY PRETEST GATE ==================== */
+
+  registerDailyPretestRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
+  registerCurfewRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
+
   /* ==================== ADMIN QUESTION BANK & PHASE 5 ACADEMIC QC ENDPOINTS ==================== */
 
   router.get(
@@ -1889,6 +1900,12 @@ export function createSecureExamRouter(
     requireVerifiedUser({ bypassCache: true }),
     (req: SecureExamRequest, res) => {
       const principal = req.verifiedPrincipal!;
+      // Daily Pretest gate: after gate time, students must pass today's
+      // pretest before starting any other exam (in-progress exams finish).
+      const pretestGate = checkDailyPretestGate(db, principal);
+      if (pretestGate.blocked) {
+        return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+      }
       const tampered = detectClientTamperFields(req.body);
       if (tampered.length > 0) {
         logAudit({
