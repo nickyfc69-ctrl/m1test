@@ -76,6 +76,7 @@ import {
   saveMasteryPolicyConfig,
 } from './masteryPolicyService.ts';
 import { registerPvpMatchRoutes } from './pvpMatchRoutes.ts';
+import { registerPracticeGameRoutes } from './practiceGameRoutes.ts';
 import { grantExamReward, registerEconomyRoutes } from './economyRoutes.ts';
 
 interface SecureExamRequest extends Request {
@@ -1302,6 +1303,10 @@ export function createSecureExamRouter(
   /* ==================== ECONOMY: SERVER-AUTHORITATIVE WALLET/SHOP ==================== */
 
   registerEconomyRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
+
+  /* ==================== PRACTICE GAMES: MAIN-BANK NO-REPEAT SERVING ==================== */
+
+  registerPracticeGameRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
 
   /* ==================== ADMIN QUESTION BANK & PHASE 5 ACADEMIC QC ENDPOINTS ==================== */
 
