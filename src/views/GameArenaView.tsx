@@ -29,6 +29,7 @@ import {
   PackageOpen,
   ShieldAlert,
   History,
+  Users,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -99,6 +100,7 @@ import {
   BombDefusalResult,
 } from '../components/game/BombDefusalGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
+import { PvpBattleMode } from '../components/game/PvpBattleMode';
 import {
   CoinBreakdownItem,
   CoinLedgerSourceType,
@@ -115,8 +117,9 @@ type ArenaPhase =
   | 'TOWER_CLIMB'
   | 'MATCH_BLITZ'
   | 'BOMB_DEFUSAL'
+  | 'PVP_BATTLE'
   | 'SUMMARY';
-type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'quests' | 'pet_shop' | 'history';
+type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'history';
 
 interface GameArenaViewProps {
   userId: string;
@@ -1603,6 +1606,13 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     );
   }
 
+  /* ==================== PVP BATTLE (REALTIME 1v1) ==================== */
+  if (phase === 'PVP_BATTLE') {
+    return (
+      <PvpBattleMode studentName={studentName} onExit={() => setPhase('HUB')} />
+    );
+  }
+
   /* ==================== ACTIVE GAME STAGE (BOSS BATTLE / SPEED BLITZ) ==================== */
   if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
     const isBoss = phase === 'BOSS_BATTLE' && activeBoss !== null;
@@ -2229,6 +2239,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             { key: 'match', label: 'จับคู่สายฟ้า', icon: Layers },
             { key: 'bomb', label: 'กู้ระเบิดถูก-ผิด', icon: ShieldAlert },
             { key: 'blitz', label: 'Speed Blitz 60 วิ', icon: Zap },
+            { key: 'pvp', label: 'PvP ดวลเพื่อน 1v1', icon: Users },
             {
               key: 'quests',
               label:
@@ -2536,6 +2547,31 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       )}
 
       {/* TAB 5: TREASURE CHEST, DAILY QUESTS & BADGES */}
+      {hubTab === 'pvp' && (
+        <div className="rounded-2xl border border-rose-200 bg-gradient-to-br from-rose-50 to-white p-6">
+          <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-rose-600 text-white">
+              <Users className="h-8 w-8" />
+            </div>
+            <div className="flex-1">
+              <h3 className="text-lg font-bold text-slate-900">PvP ดวลเรียลไทม์ 1v1 กับเพื่อน</h3>
+              <p className="mt-1 text-sm text-slate-600">
+                สร้างห้องรับรหัส 6 หลัก ส่งให้เพื่อนเข้าร่วม ตอบข้อสอบชุดเดียวกัน 10 ข้อ
+                ข้อละ 20 วินาที ตอบถูกได้ 100 แต้ม บวกโบนัสความเร็วสูงสุด 50 แต้ม
+                เห็นคะแนนคู่แข่งแบบเรียลไทม์ ใครแต้มสูงกว่าชนะ!
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPhase('PVP_BATTLE')}
+              className="inline-flex min-h-[48px] shrink-0 items-center gap-2 rounded-xl bg-rose-600 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-rose-700"
+            >
+              <Swords className="h-5 w-5" /> เข้าโหมด PvP
+            </button>
+          </div>
+        </div>
+      )}
+
       {hubTab === 'quests' && (
         <div className="space-y-6">
           {/* Daily Treasure Chest Gacha */}

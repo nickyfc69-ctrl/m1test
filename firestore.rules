@@ -515,6 +515,51 @@ service cloud.firestore {
       allow delete: if isValidId(questionId) && isAdmin();
     }
 
+    // PvP Battle Rooms (realtime 1v1, doc id = 6-digit room code)
+    match /pvp_rooms/{code} {
+      allow get: if isSignedIn() && code.matches('^[0-9]{6}$');
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        code.matches('^[0-9]{6}$') &&
+        incoming().code == code &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().status == 'waiting' &&
+        incoming().guestUid == null &&
+        incoming().questions is list &&
+        incoming().questions.size() == 10 &&
+        incoming().round == 1;
+      allow update: if isSignedIn() && (
+        // Guest joins a waiting room (only into an empty guest slot, never the host)
+        (existing().status == 'waiting' &&
+          existing().guestUid == null &&
+          incoming().guestUid == request.auth.uid &&
+          request.auth.uid != existing().hostUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'guestName', 'guestProgress', 'updatedAt'])) ||
+        // Guest leaves the lobby before the match starts
+        (existing().status == 'waiting' &&
+          request.auth.uid == existing().guestUid &&
+          incoming().guestUid == null &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'guestName', 'guestProgress', 'updatedAt'])) ||
+        // Host controls the match: start / rematch (new questions, reset progress)
+        (request.auth.uid == existing().hostUid &&
+          incoming().hostUid == existing().hostUid &&
+          incoming().guestUid == existing().guestUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'questions', 'hostProgress', 'guestProgress', 'round', 'startedAt', 'updatedAt'])) ||
+        // Each player updates only their own progress
+        (request.auth.uid == existing().hostUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['hostProgress', 'updatedAt'])) ||
+        (request.auth.uid == existing().guestUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['guestProgress', 'updatedAt'])) ||
+        // Either participant closes the room once both players have finished
+        ((request.auth.uid == existing().hostUid || request.auth.uid == existing().guestUid) &&
+          incoming().status == 'finished' &&
+          existing().hostProgress.finished == true &&
+          existing().guestProgress.finished == true &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+      );
+      allow delete: if isSignedIn() && request.auth.uid == existing().hostUid;
+    }
+
     // Immutable Security Audit Logs
     match /audit_logs/{logId} {
       allow get: if isValidId(logId) && isAdmin();
