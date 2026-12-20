@@ -1,12 +1,9 @@
 {
-  "projectId": "gen-lang-client-0866328386",
-  "appId": "1:574123700467:web:91585a2c647729d481c786",
-  "apiKey": "AIzaSyBB7LFr5cm1wmkf6NqO-_M34I-AX8HLCU8",
-  "authDomain": "gen-lang-client-0866328386.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-smartm1exammaste-d6b1ae6e-abcb-4ffe-aeae-b74f7de561b8",
-  "storageBucket": "gen-lang-client-0866328386.firebasestorage.app",
-  "messagingSenderId": "574123700467",
-  "measurementId": "",
-  "oAuthClientId": "574123700467-ol3uup5ea17qiktkf3v5fiq3htb1lq9o.apps.googleusercontent.com",
-  "recaptchaSiteKey": ""
+  "projectId": "smart-m1-exam-master",
+  "appId": "1:664020113353:web:56ef6415885608d3943a18",
+  "apiKey": "AIzaSyDU9hhbF-ToKhu9AG7YQSVjWjVmTkir4_4",
+  "authDomain": "smart-m1-exam-master.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "smart-m1-exam-master.firebasestorage.app",
+  "messagingSenderId": "664020113353"
 }

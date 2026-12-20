@@ -4,7 +4,7 @@ import { getFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { recordFirestoreQuotaError, recordFirestoreRead } from './firestoreUsage';
 
-export const DEPLOYMENT_OWNER_EMAIL = 'immb251@gmail.com';
+export const DEPLOYMENT_OWNER_EMAIL = 'nickyfc69@gmail.com';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 export const firebaseClientConfig = Object.freeze({ ...firebaseConfig });

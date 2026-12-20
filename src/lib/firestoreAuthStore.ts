@@ -591,7 +591,7 @@ export async function resolveFirebaseUserProfile(
         user: null,
         needsOwnerBootstrap: true,
         firebaseEmail: fbUser.email,
-        message: 'ตรวจพบเจ้าของระบบที่ยืนยันตัวตนแล้ว (immb251@gmail.com) พร้อมตั้งค่า SUPER_ADMIN คนแรกอย่างปลอดภัย',
+        message: 'ตรวจพบเจ้าของระบบที่ยืนยันตัวตนแล้ว (nickyfc69@gmail.com) พร้อมตั้งค่า SUPER_ADMIN คนแรกอย่างปลอดภัย',
       };
     }
   }
@@ -711,7 +711,7 @@ export async function resolveFirebaseUserProfile(
 /**
  * Atomic, one-time, verified Deployment Owner SUPER_ADMIN provisioning.
  * Enforced server-side by deployed firestore.rules:
- *  - Requires request.auth.token.email == 'immb251@gmail.com' && email_verified == true
+ *  - Requires request.auth.token.email == 'nickyfc69@gmail.com' && email_verified == true
  *  - Requires !exists(/system_config/bootstrap)
  *  - Atomically locks /system_config/bootstrap, creates /admins/{uid}, /users/{uid}, /student_states/{uid}
  *  - Permanently disables initial provisioning after completion

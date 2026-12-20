@@ -33,7 +33,7 @@ service cloud.firestore {
 
     // Verified deployment owner (checks BOTH email AND email_verified == true)
     function isDeploymentOwner() {
-      return isEmailVerified() && request.auth.token.email == 'immb251@gmail.com';
+      return isEmailVerified() && request.auth.token.email == 'nickyfc69@gmail.com';
     }
 
     function isBootstrapLocked() {
