@@ -20,12 +20,23 @@ import {
 import { ExplanationModeBox } from '../ExplanationModeBox';
 import { QuestionIllustration } from '../QuestionIllustration';
 import {
-  createSecureExamSession,
-  requestPracticeLifeline5050,
-  saveSecureExamAnswer,
-  submitSecureExamSession,
-} from '../../lib/secureExamClient';
-import { CHOICE_LABELS, GradeLevel, Question, SubjectKey } from '../../types/exam';
+  ArenaRewardRules,
+  ArenaRunError,
+  ArenaRunQuestion,
+  ArenaRunState,
+  ArenaRunSummary,
+  DEFAULT_ARENA_REWARD_RULES,
+  abandonArenaRun,
+  answerArenaRun,
+  fiftyArenaRun,
+  finishArenaRun,
+  heartBoostArenaRun,
+  hintArenaRun,
+  nextArenaRunQuestion,
+  pushArenaRun,
+  startArenaRun,
+} from '../../lib/arenaRunClient';
+import { CHOICE_LABELS, GradeLevel, SubjectKey } from '../../types/exam';
 import { PowerUpKey, TOWER_FORTRESS_IMAGE_SRC } from '../../lib/gameArenaEngine';
 import {
   playBossHit,
@@ -49,8 +60,12 @@ export interface TowerRunSummary {
   totalAnswered: number;
   maxCombo: number;
   cashedOut: boolean;
+  /** Actual coins granted by the server (already capped). */
   coinsEarned: number;
+  /** Actual XP granted by the server (already capped). */
   xpEarned: number;
+  /** Server explanation of the reward (caps, eligibility, ...). */
+  rewardNoteTh?: string;
 }
 
 interface TowerClimbModeProps {
@@ -68,13 +83,14 @@ interface RevealedTowerAnswer {
   chosenIndex: number;
   correctIndex: number;
   isCorrect: boolean;
-  explanation?: string;
+  explanation: string;
   speedCrit: boolean;
+  flagged: boolean;
   elapsedSec: number;
 }
 
 const MAX_HEARTS = 3;
-const SPEED_CRIT_THRESHOLD_SEC = 10;
+const SUBJECT_KEYS: SubjectKey[] = ['math', 'science', 'english', 'thai', 'social', 'aptitude'];
 
 function getFloorZoneInfo(floor: number): { zoneTh: string; tierLabel: string; isMiniBoss: boolean } {
   const isMiniBoss = floor > 0 && floor % 5 === 0;
@@ -90,9 +106,11 @@ function getFloorZoneInfo(floor: number): { zoneTh: string; tierLabel: string; i
   return { zoneTh: 'ยอดปราสาทสอบเข้า ม.1', tierLabel: 'ระดับเซียน', isMiniBoss };
 }
 
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
+}
 
 export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
-  currentGrade,
   subjectFilter,
   bestTowerFloor,
   powerUps,
@@ -102,400 +120,465 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
   onExit,
 }) => {
   const [phase, setPhase] = useState<'LOADING' | 'PLAYING' | 'MILESTONE_CHOICE' | 'SUMMARY' | 'ERROR'>('LOADING');
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [isOfflineRun, setIsOfflineRun] = useState<boolean>(false);
-  const [questions, setQuestions] = useState<Question[]>([]);
-  const [currentIdx, setCurrentIdx] = useState<number>(0);
-  const [floor, setFloor] = useState<number>(1);
-  const [floorsCleared, setFloorsCleared] = useState<number>(0);
-  const [hearts, setHearts] = useState<number>(MAX_HEARTS);
-  const [combo, setCombo] = useState<number>(0);
-  const [maxCombo, setMaxCombo] = useState<number>(0);
-  const [correctCount, setCorrectCount] = useState<number>(0);
-  const [totalAnswered, setTotalAnswered] = useState<number>(0);
-  const [vaultCoins, setVaultCoins] = useState<number>(0);
-  const [vaultXp, setVaultXp] = useState<number>(0);
-  const [multiplier, setMultiplier] = useState<number>(1);
+  const [runId, setRunId] = useState<string | null>(null);
+  const [question, setQuestion] = useState<ArenaRunQuestion | null>(null);
+  const [pendingQuestion, setPendingQuestion] = useState<ArenaRunQuestion | null>(null);
+  const [runState, setRunState] = useState<ArenaRunState | null>(null);
+  const [rewardRules, setRewardRules] = useState<ArenaRewardRules>(DEFAULT_ARENA_REWARD_RULES.tower);
   const [revealed, setRevealed] = useState<RevealedTowerAnswer | null>(null);
+  const [gameOver, setGameOver] = useState<boolean>(false);
+  const [serverSummary, setServerSummary] = useState<ArenaRunSummary | null>(null);
   const [eliminatedChoices, setEliminatedChoices] = useState<number[]>([]);
-  const [showHint, setShowHint] = useState<boolean>(false);
-  const [bannerText, setBannerText] = useState<string>('ปีนหอคอยทีละชั้น ทุกชั้นที่ 5 คือหอสมบัติด่านมินิบอสรับเหรียญ 2 เท่า!');
+  const [fiftyUnsupported, setFiftyUnsupported] = useState<boolean>(false);
+  // Displayed item counts: snapshotted on mount (the parent may resync the
+  // prop from the server inventory mid-run) and decremented only after the
+  // server confirms a power-up was actually consumed.
+  const [displayedCounts, setDisplayedCounts] = useState<Record<PowerUpKey, number>>(() => ({
+    fiftyFifty: powerUps.fiftyFifty ?? 0,
+    heartTimeBoost: powerUps.heartTimeBoost ?? 0,
+    hintRadar: powerUps.hintRadar ?? 0,
+  }));
+  const [hintText, setHintText] = useState<string | null>(null);
+  const [hintUsed, setHintUsed] = useState<boolean>(false);
+  const [heartUsed, setHeartUsed] = useState<boolean>(false);
+  const [powerUpBusy, setPowerUpBusy] = useState<'hint' | 'heart' | null>(null);
+  const [powerUpError, setPowerUpError] = useState<string | null>(null);
+  const [bannerText, setBannerText] = useState<string>('ปีนหอคอยทีละชั้น ทุกชั้นที่ 5 คือหอสมบัติด่านมินิบอส เลือกรับรางวัลหรือเสี่ยงลุยต่อได้!');
+  const [actionError, setActionError] = useState<string | null>(null);
   const [questionElapsedSec, setQuestionElapsedSec] = useState<number>(0);
-  const [submittingAnswer, setSubmittingAnswer] = useState<boolean>(false);
+  const [busy, setBusy] = useState<boolean>(false);
   const [bannerImgFailed, setBannerImgFailed] = useState<boolean>(false);
   const [summary, setSummary] = useState<TowerRunSummary | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [showExitConfirm, setShowExitConfirm] = useState<boolean>(false);
 
-  const runStartMsRef = useRef<number>(Date.now());
   const questionStartMsRef = useRef<number>(Date.now());
   const finishedRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const runIdRef = useRef<string | null>(null);
+  const lastMilestoneRef = useRef<number>(0);
 
-  const currentQuestion = questions[currentIdx] ?? null;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const floor = runState?.floor ?? 1;
+  const floorsCleared = runState?.floorsCleared ?? 0;
+  const hearts = runState?.hearts ?? MAX_HEARTS;
+  const combo = runState?.combo ?? 0;
+  const multiplier = runState?.multiplier ?? 1;
   const zoneInfo = useMemo(() => getFloorZoneInfo(floor), [floor]);
 
-  const fetchTowerWave = useCallback(async (): Promise<{
-    nextSessionId: string | null;
-    offline: boolean;
-    nextQuestions: Question[];
-  }> => {
-    try {
-      const isOnet = subjectFilter === 'onet';
-      const subjectParam: SubjectKey | 'all' = isOnet ? 'all' : subjectFilter;
-      const res = await createSecureExamSession({
-        mode: 'practice',
-        title: isOnet ? 'หอคอยนักปราชญ์: O-NET ป.6' : `หอคอยนักปราชญ์: ${subjectFilter}`,
-        subject: subjectParam,
-        subjects: isOnet ? ['math', 'thai', 'science', 'english'] : undefined,
-        gradeLevel: isOnet ? 'P6' : currentGrade,
-        sourceTag: isOnet ? 'ONET_P6_BLUEPRINT_80' : undefined,
-        count: 25,
-        shortfallResolution: 'include_review_repeats',
-      });
-      const mcqOnly = res.questions.filter(
-        (q) => Array.isArray(q.choices) && q.choices.length === 4
-      );
-      if (mcqOnly.length === 0) {
-        throw new Error('ไม่พบข้อสอบปรนัยในชุดนี้');
-      }
-      return {
-        nextSessionId: res.session.id,
-        offline: false,
-        nextQuestions: mcqOnly,
-      };
-    } catch (err) {
-      // No tiny offline fallback pool (6 items repeated endlessly):
-      // surface the error and let the player retry from the main bank.
-      throw err instanceof Error
-        ? err
-        : new Error('โหลดคำถามจากคลังข้อสอบหลักไม่สำเร็จ กรุณาลองใหม่');
-    }
-  }, [currentGrade, subjectFilter]);
+  // Display-only estimate; the server decides the real grant at the end.
+  const estimatedCoins = Math.min(
+    rewardRules.maxCoinsPerRun,
+    Math.round(floorsCleared * 4 * multiplier)
+  );
+  const estimatedXp = Math.min(rewardRules.maxXpPerRun, floorsCleared * 6);
 
-  const loadTowerSession = useCallback(async () => {
+  const loadTowerRun = useCallback(async () => {
+    const prevRunId = runIdRef.current;
+    const prevFinished = finishedRef.current;
     setPhase('LOADING');
+    setBusy(true);
     finishedRef.current = false;
-    setFloor(1);
-    setFloorsCleared(0);
-    setHearts(MAX_HEARTS);
-    setCombo(0);
-    setMaxCombo(0);
-    setCorrectCount(0);
-    setTotalAnswered(0);
-    setVaultCoins(0);
-    setVaultXp(0);
-    setMultiplier(1);
-    setCurrentIdx(0);
+    lastMilestoneRef.current = 0;
     setRevealed(null);
+    setPendingQuestion(null);
+    setServerSummary(null);
+    setGameOver(false);
     setEliminatedChoices([]);
-    setShowHint(false);
+    setFiftyUnsupported(false);
+    setHintText(null);
+    setHintUsed(false);
+    setHeartUsed(false);
+    setPowerUpBusy(null);
+    setPowerUpError(null);
     setSummary(null);
-    setBannerText('ปีนหอคอยทีละชั้น ทุกชั้นที่ 5 คือหอสมบัติด่านมินิบอสรับเหรียญ 2 เท่า!');
-    runStartMsRef.current = Date.now();
+    setActionError(null);
+    setLoadError(null);
+    setShowExitConfirm(false);
+    setBannerText('ปีนหอคอยทีละชั้น ทุกชั้นที่ 5 คือหอสมบัติด่านมินิบอส เลือกรับรางวัลหรือเสี่ยงลุยต่อได้!');
     questionStartMsRef.current = Date.now();
     setQuestionElapsedSec(0);
 
+    // Abandon a previous unfinished run before starting a new one.
+    if (prevRunId && !prevFinished) {
+      void abandonArenaRun(prevRunId).catch(() => undefined);
+    }
+
     try {
-      const wave = await fetchTowerWave();
-      setSessionId(wave.nextSessionId);
-      setIsOfflineRun(wave.offline);
-      setQuestions(wave.nextQuestions);
-      setLoadError(null);
+      const res = await startArenaRun({ mode: 'tower', subject: subjectFilter });
+      if (!mountedRef.current) return;
+      runIdRef.current = res.runId;
+      setRunId(res.runId);
+      setQuestion(res.question);
+      setRunState(res.state);
+      setRewardRules(res.rewardRules);
+      if (res.cycleReset) {
+        setBannerText('เล่นครบทุกข้อในคลังชุดนี้แล้ว! เริ่มรอบคำถามใหม่โดยไม่ซ้ำข้อที่เพิ่งเล่น');
+      }
       playPowerUpSound();
       playMatchStartSound();
       setPhase('PLAYING');
     } catch (err) {
-      setLoadError(
-        err instanceof Error ? err.message : 'โหลดคำถามจากคลังข้อสอบหลักไม่สำเร็จ'
-      );
+      if (!mountedRef.current) return;
+      setLoadError(errorMessage(err, 'เริ่มรอบหอคอยบนเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่'));
       setPhase('ERROR');
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
-  }, [fetchTowerWave]);
+  }, [subjectFilter]);
 
   useEffect(() => {
-    void loadTowerSession();
-  }, [loadTowerSession]);
+    void loadTowerRun();
+    // Start exactly one run on mount; replay is via the summary button.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  // Live per-question timer for Speed-Crit bonus
+  // Live per-question timer (display only; speed crit is judged server-side)
   useEffect(() => {
-    if (phase !== 'PLAYING' || revealed) return;
+    if (phase !== 'PLAYING' || revealed || !question) return;
     questionStartMsRef.current = Date.now();
     setQuestionElapsedSec(0);
     const timer = window.setInterval(() => {
       setQuestionElapsedSec(Math.floor((Date.now() - questionStartMsRef.current) / 1000));
     }, 500);
     return () => window.clearInterval(timer);
-  }, [phase, currentIdx, revealed]);
+  }, [phase, question, revealed]);
 
-  const completeTowerRun = useCallback(
-    async (opts: {
-      cashedOut: boolean;
-      finalFloorsCleared: number;
-      finalCorrect: number;
-      finalTotal: number;
-      finalMaxCombo: number;
-      finalVaultCoins: number;
-      finalVaultXp: number;
-      finalMultiplier: number;
-    }) => {
+  const showSummary = useCallback(
+    (server: ArenaRunSummary, cashedOut: boolean) => {
       if (finishedRef.current) return;
       finishedRef.current = true;
-
-      if (sessionId && !isOfflineRun) {
-        const elapsedSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
-        try {
-          await submitSecureExamSession(sessionId, { elapsedSec });
-        } catch {
-          // ignore network submit errors in arcade run
-        }
-      }
-
-      const coinsEarned = 0; // โหมดฝึกซ้อม
-      const xpEarned = 0;
-
-      if (opts.cashedOut || opts.finalFloorsCleared >= 5) {
+      if (cashedOut || server.victory || server.floorsCleared >= 5) {
         playVictoryFanfare();
       }
-
       const result: TowerRunSummary = {
         subjectFilter,
-        floorsCleared: opts.finalFloorsCleared,
-        correctCount: opts.finalCorrect,
-        totalAnswered: opts.finalTotal,
-        maxCombo: opts.finalMaxCombo,
-        cashedOut: opts.cashedOut,
-        coinsEarned,
-        xpEarned,
+        floorsCleared: server.floorsCleared,
+        correctCount: server.correct,
+        totalAnswered: server.answered,
+        maxCombo: server.maxCombo,
+        cashedOut,
+        coinsEarned: server.coinsGranted,
+        xpEarned: server.xpGranted,
+        rewardNoteTh: server.rewardNoteTh,
       };
+      setServerSummary(server);
       setSummary(result);
+      setShowExitConfirm(false);
       setPhase('SUMMARY');
       onFinish(result);
     },
-    [isOfflineRun, onFinish, sessionId, subjectFilter]
+    [onFinish, subjectFilter]
   );
 
-  const handleSelectChoice = async (choiceIdx: number) => {
-    if (!currentQuestion || revealed || submittingAnswer) return;
-    if (eliminatedChoices.includes(choiceIdx)) return;
-    setSubmittingAnswer(true);
-
-    const elapsedSec = Math.max(1, Math.round((Date.now() - questionStartMsRef.current) / 1000));
-    const totalElapsedSec = Math.max(1, Math.round((Date.now() - runStartMsRef.current) / 1000));
-    let isCorrect = false;
-    let correctIndex = 0;
-    let explanation = currentQuestion.explanation ?? '';
-
-    if (sessionId && !isOfflineRun) {
+  /** Cash out / finish: server computes the actual capped reward. */
+  const finishRun = useCallback(
+    async (cashedOut: boolean) => {
+      if (busy || finishedRef.current) return;
+      if (serverSummary) {
+        showSummary(serverSummary, cashedOut);
+        return;
+      }
+      if (!runId) return;
+      setBusy(true);
+      setActionError(null);
       try {
-        const res = await saveSecureExamAnswer(sessionId, {
-          questionId: currentQuestion.id,
-          selectedIndex: choiceIdx,
-          timeSpentSec: elapsedSec,
-          elapsedSec: totalElapsedSec,
-          currentIndex: currentIdx,
-          reveal: true,
-        });
-        isCorrect = Boolean(res.revealed?.isCorrect);
-        correctIndex = res.revealed?.correctIndex ?? choiceIdx;
-        explanation = res.revealed?.explanation ?? explanation;
-      } catch {
-        correctIndex = typeof currentQuestion.correctIndex === 'number' ? currentQuestion.correctIndex : 0;
-        isCorrect = choiceIdx === correctIndex;
+        const { summary: server } = await finishArenaRun(runId, 'tower');
+        if (!mountedRef.current) return;
+        showSummary(server, cashedOut);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setActionError(errorMessage(err, 'จบรอบบนเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองอีกครั้ง'));
+      } finally {
+        if (mountedRef.current) setBusy(false);
       }
-    } else {
-      correctIndex = typeof currentQuestion.correctIndex === 'number' ? currentQuestion.correctIndex : 0;
-      isCorrect = choiceIdx === correctIndex;
+    },
+    [busy, runId, serverSummary, showSummary]
+  );
+
+  const abandonAndExit = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (runId && !finishedRef.current) {
+        await abandonArenaRun(runId).catch(() => undefined);
+      }
+    } finally {
+      finishedRef.current = true;
+      if (mountedRef.current) setBusy(false);
+      onExit();
     }
+  }, [busy, onExit, runId]);
 
-    const speedCrit = isCorrect && elapsedSec <= SPEED_CRIT_THRESHOLD_SEC;
-    const nextTotal = totalAnswered + 1;
-    const nextCorrect = isCorrect ? correctCount + 1 : correctCount;
-    const nextCombo = isCorrect ? combo + 1 : 0;
-    const nextMaxCombo = Math.max(maxCombo, nextCombo);
+  const handleExitClick = () => {
+    if (busy) return;
+    if (!runState || runState.answered === 0) {
+      void abandonAndExit();
+      return;
+    }
+    setShowExitConfirm(true);
+  };
 
-    setTotalAnswered(nextTotal);
-    setCorrectCount(nextCorrect);
-    setCombo(nextCombo);
-    setMaxCombo(nextMaxCombo);
-    setRevealed({
-      chosenIndex: choiceIdx,
-      correctIndex,
-      isCorrect,
-      explanation,
-      speedCrit,
-      elapsedSec,
-    });
-    setSubmittingAnswer(false);
+  const handleSelectChoice = async (choiceIdx: number) => {
+    if (!question || !runId || revealed || busy || powerUpBusy) return;
+    if (eliminatedChoices.includes(choiceIdx)) return;
+    setBusy(true);
+    setActionError(null);
+    const elapsedSec = Math.max(1, Math.round((Date.now() - questionStartMsRef.current) / 1000));
+    try {
+      const res = await answerArenaRun(runId, question.id, choiceIdx, runState ?? undefined);
+      if (!mountedRef.current) return;
+      setRunState(res.state);
+      setPendingQuestion(res.nextQuestion);
+      setGameOver(res.gameOver || res.summary !== null);
+      if (res.summary) setServerSummary(res.summary);
+      setRevealed({
+        chosenIndex: choiceIdx,
+        correctIndex: res.correctIndex,
+        isCorrect: res.correct,
+        explanation: res.explanationTh,
+        speedCrit: res.speedCrit,
+        flagged: res.flagged,
+        elapsedSec,
+      });
+      onAnswerProgress({
+        isCorrect: res.correct,
+        currentCombo: res.state.combo,
+        speedCrit: res.speedCrit,
+      });
 
-    onAnswerProgress({ isCorrect, currentCombo: nextCombo, speedCrit });
-
-    if (isCorrect) {
-      const baseCoins = zoneInfo.isMiniBoss ? 32 : 14;
-      const critCoins = speedCrit ? 6 : 0;
-      const floorCoins = baseCoins + critCoins + (nextCombo >= 3 ? 6 : 0);
-      const floorXp = zoneInfo.isMiniBoss ? 36 : 18;
-
-      setVaultCoins((prev) => prev + floorCoins);
-      setVaultXp((prev) => prev + floorXp);
-      setFloorsCleared((prev) => prev + 1);
-
-      if (nextCombo > 0 && nextCombo % 3 === 0) {
-        playBossHit(true);
-        setBannerText(
-          `คอมโบ x${nextCombo}! พิชิตชั้นที่ ${floor} สำเร็จ (+${floorCoins} เหรียญในหีบสมบัติ)`
-        );
-      } else if (zoneInfo.isMiniBoss) {
-        playTowerFloorUp(true);
-        setBannerText(
-          `พิชิตด่านมินิบอสชั้นที่ ${floor}! รับสมบัติคูณสอง +${floorCoins} เหรียญ!`
-        );
+      if (res.correct) {
+        if (res.state.combo > 0 && res.state.combo % 3 === 0) {
+          playBossHit(true);
+          setBannerText(`คอมโบ x${res.state.combo}! พิชิตชั้นที่ ${res.state.floorsCleared} สำเร็จ`);
+        } else if (zoneInfo.isMiniBoss) {
+          playTowerFloorUp(true);
+          setBannerText(`พิชิตด่านมินิบอสชั้นที่ ${floor} สำเร็จ!`);
+        } else {
+          playCorrectChime(res.state.combo);
+          if (res.state.combo >= 3) playStreakSound(res.state.combo);
+          setBannerText(
+            res.speedCrit
+              ? `ตอบไวสายฟ้า (${elapsedSec} วิ)! พิชิตชั้นที่ ${res.state.floorsCleared} สำเร็จ`
+              : `ผ่านชั้นที่ ${res.state.floorsCleared} สำเร็จ!`
+          );
+        }
       } else {
-        playCorrectChime(nextCombo);
-        if (nextCombo >= 3) playStreakSound(nextCombo);
+        playWrongBuzz();
+        playPlayerDamageSound();
         setBannerText(
-          speedCrit
-            ? `ตอบไวสายฟ้า (${elapsedSec} วิ)! พิชิตชั้นที่ ${floor} (+${floorCoins} เหรียญ)`
-            : `ผ่านชั้นที่ ${floor} สำเร็จ! เก็บสะสม +${floorCoins} เหรียญในหีบ`
+          res.state.hearts <= 0
+            ? 'หัวใจหมดแล้ว! อ่านเฉลยข้อนี้แล้วกดดูสรุปรางวัลหอคอยได้เลย'
+            : `พลาดไปนิดเดียว! เสียหัวใจ 1 ดวง (เหลือ ${res.state.hearts}/${Math.max(MAX_HEARTS, res.state.hearts)} ดวง)`
         );
       }
-    } else {
-      playPlayerDamageSound();
-      const nextHearts = Math.max(0, hearts - 1);
-      setHearts(nextHearts);
-      setBannerText(
-        nextHearts === 0
-          ? 'หัวใจหมดแล้ว! อ่านเฉลยข้อนี้แล้วกดดูสรุปรางวัลหอคอยได้เลย'
-          : `พลาดไปนิดเดียว! เสียหัวใจ 1 ดวง (เหลือ ${nextHearts}/${MAX_HEARTS} ดวง)`
-      );
+    } catch (err) {
+      if (!mountedRef.current) return;
+      // Keep the question on screen; the player can tap again to retry,
+      // or finish the run to resync the summary from the server (409).
+      setActionError(errorMessage(err, 'ส่งคำตอบไปเซิร์ฟเวอร์ไม่สำเร็จ กรุณาแตะตัวเลือกอีกครั้ง'));
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
   };
 
-  const handleAdvanceFloor = async () => {
-    if (!revealed) return;
+  /** Show the pending next question and tell the server it is on screen. */
+  const advanceToQuestion = useCallback(
+    async (next: ArenaRunQuestion) => {
+      if (!runId) return;
+      setBusy(true);
+      setActionError(null);
+      try {
+        await nextArenaRunQuestion(runId, next.id);
+        if (!mountedRef.current) return;
+        setQuestion(next);
+        setPendingQuestion(null);
+        setRevealed(null);
+        setEliminatedChoices([]);
+        setHintText(null);
+        setPowerUpError(null);
+        setPhase('PLAYING');
+        playTowerFloorUp((runState?.floor ?? 1) % 5 === 0);
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setActionError(
+          errorMessage(err, 'โหลดคำถามข้อถัดไปจากเซิร์ฟเวอร์ไม่สำเร็จ กรุณากดปุ่มเดิมอีกครั้ง')
+        );
+      } finally {
+        if (mountedRef.current) setBusy(false);
+      }
+    },
+    [question?.id, runId, runState?.floor]
+  );
 
-    if (hearts <= 0) {
-      await completeTowerRun({
-        cashedOut: false,
-        finalFloorsCleared: floorsCleared,
-        finalCorrect: correctCount,
-        finalTotal: totalAnswered,
-        finalMaxCombo: maxCombo,
-        finalVaultCoins: vaultCoins,
-        finalVaultXp: vaultXp,
-        finalMultiplier: multiplier,
-      });
+  const handleAdvanceFloor = async () => {
+    if (!revealed || busy) return;
+    if (gameOver || hearts <= 0) {
+      await finishRun(false);
       return;
     }
-
-    if (revealed.isCorrect && floor % 5 === 0) {
+    const milestoneDue =
+      revealed.isCorrect &&
+      floorsCleared > 0 &&
+      floorsCleared % 5 === 0 &&
+      floorsCleared > lastMilestoneRef.current;
+    if (milestoneDue) {
+      lastMilestoneRef.current = floorsCleared;
       playCoinCollect();
       setPhase('MILESTONE_CHOICE');
       return;
     }
+    if (!pendingQuestion) {
+      // No next question from the server: finish and claim the reward.
+      await finishRun(true);
+      return;
+    }
+    await advanceToQuestion(pendingQuestion);
+  };
 
-    const nextFloor = revealed.isCorrect ? floor + 1 : floor;
-    const nextIdx = currentIdx + 1;
-
-    setRevealed(null);
-    setEliminatedChoices([]);
-    setShowHint(false);
-
-    if (nextIdx >= questions.length) {
-      try {
-        const wave = await fetchTowerWave();
-        setSessionId(wave.nextSessionId);
-        setIsOfflineRun(wave.offline);
-        setQuestions(wave.nextQuestions);
-        setCurrentIdx(0);
-      } catch {
-        setBannerText('โหลดคำถามชุดถัดไปไม่สำเร็จ จบรอบหอคอยรอบนี้ก่อนนะ ลองเล่นใหม่อีกครั้ง');
-        await completeTowerRun({
-          cashedOut: true,
-          finalFloorsCleared: floorsCleared,
-          finalCorrect: correctCount,
-          finalTotal: totalAnswered,
-          finalMaxCombo: maxCombo,
-          finalVaultCoins: vaultCoins,
-          finalVaultXp: vaultXp,
-          finalMultiplier: multiplier,
-        });
+  const handlePushLuck = async () => {
+    if (!runId || busy) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const res = await pushArenaRun(runId, runState ?? undefined);
+      if (!mountedRef.current) return;
+      setRunState(res.state);
+      const next = res.nextQuestion ?? pendingQuestion;
+      setBannerText(
+        `เสี่ยงลุยต่อ! ตัวคูณรางวัลตอนนี้ x${res.state.multiplier} หัวใจ ${res.state.hearts}/${Math.max(MAX_HEARTS, res.state.hearts)} ดวง`
+      );
+      if (!next) {
+        setActionError('เซิร์ฟเวอร์ไม่ได้ส่งคำถามข้อถัดไปมา กรุณากดรับรางวัลลงหอแทน');
         return;
       }
-    } else {
-      setCurrentIdx(nextIdx);
-    }
-
-    if (revealed.isCorrect) {
-      setFloor(nextFloor);
-      playTowerFloorUp(nextFloor % 5 === 0);
+      // advanceToQuestion toggles busy itself; release our lock first.
+      setBusy(false);
+      await advanceToQuestion(next);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setActionError(
+        errorMessage(err, 'เสี่ยงลุยต่อไม่สำเร็จ กรุณาลองอีกครั้งหรือรับรางวัลลงหอ')
+      );
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
   };
 
-  const handlePushLuckNextTier = () => {
-    const nextMultiplier = Number((multiplier + 0.25).toFixed(2));
-    setMultiplier(nextMultiplier);
-    setHearts((prev) => Math.min(MAX_HEARTS, prev + 1));
-    setFloor((prev) => prev + 1);
-    setCurrentIdx((prev) => (prev + 1 < questions.length ? prev + 1 : 0));
-    setRevealed(null);
-    setEliminatedChoices([]);
-    setShowHint(false);
-    setBannerText(`เสี่ยงลุยต่อ! ตัวคูณสมบัติเพิ่มเป็น x${nextMultiplier} และฟื้นหัวใจ +1 ดวง!`);
-    playTowerFloorUp(true);
-    setPhase('PLAYING');
-  };
+  const decrementDisplayedCount = useCallback((key: PowerUpKey) => {
+    setDisplayedCounts((prev) => ({ ...prev, [key]: Math.max(0, (prev[key] ?? 0) - 1) }));
+  }, []);
 
   const handleUseFiftyFifty = async () => {
-    if (!currentQuestion || revealed || eliminatedChoices.length > 0) return;
-    if (!onConsumePowerUp('fiftyFifty')) return;
-    playPowerUpSound();
-
-    if (sessionId && !isOfflineRun) {
-      try {
-        const res = await requestPracticeLifeline5050(sessionId, currentQuestion.id);
-        setEliminatedChoices(res.eliminatedIndices);
-        return;
-      } catch {
-        // fallback below
+    if (!question || !runId || revealed || busy || powerUpBusy || fiftyUnsupported) return;
+    if (eliminatedChoices.length > 0 || displayedCounts.fiftyFifty <= 0) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const res = await fiftyArenaRun(runId, question.id);
+      if (!mountedRef.current) return;
+      // Consume the shop item only after the server actually helped.
+      onConsumePowerUp('fiftyFifty');
+      decrementDisplayedCount('fiftyFifty');
+      setEliminatedChoices(res.eliminatedIndices);
+      playPowerUpSound();
+      setBannerText('ตัดตัวเลือกผิดออกให้แล้ว เหลือ 2 ตัวเลือกให้ตัดสินใจ!');
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (err instanceof ArenaRunError && err.status === 400) {
+        // Server does not support 50:50 in this mode yet: disable, no charge.
+        setFiftyUnsupported(true);
+        setBannerText('ไอเทมตัดช้อยส์ 50:50 ยังใช้ในโหมดหอคอยเซิร์ฟเวอร์ไม่ได้ (ไม่หักไอเทม)');
+      } else {
+        setActionError(errorMessage(err, 'ใช้ไอเทม 50:50 ไม่สำเร็จ กรุณาลองอีกครั้ง'));
       }
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
-    const correctIdx = typeof currentQuestion.correctIndex === 'number' ? currentQuestion.correctIndex : 0;
-    const wrongs = currentQuestion.choices
-      .map((_, i) => i)
-      .filter((i) => i !== correctIdx)
-      .sort(() => Math.random() - 0.5)
-      .slice(0, 2);
-    setEliminatedChoices(wrongs);
   };
 
-  const handleUseHeartBoost = () => {
-    if (hearts >= MAX_HEARTS) return;
-    if (!onConsumePowerUp('heartTimeBoost')) return;
-    playPowerUpSound();
-    setHearts((prev) => Math.min(MAX_HEARTS, prev + 1));
-    setBannerText('ฟื้นพลังหัวใจ +1 ดวง พร้อมลุยต่อ!');
+  /**
+   * Hint radar (once/run): the server consumes the item only on success.
+   * A 409 (this question has no hint / no item / already used) consumes
+   * nothing — show its Thai reason and keep the button usable for a later
+   * question, unless the server says it was already used this run.
+   */
+  const handleUseHint = async () => {
+    if (!question || !runId || revealed || busy || powerUpBusy || hintUsed) return;
+    setPowerUpBusy('hint');
+    setPowerUpError(null);
+    try {
+      const res = await hintArenaRun(runId, question.id);
+      if (!mountedRef.current) return;
+      onConsumePowerUp('hintRadar');
+      decrementDisplayedCount('hintRadar');
+      setHintUsed(true);
+      setHintText(res.hint);
+      playPowerUpSound();
+      setBannerText('เรดาร์คำใบ้ทำงานแล้ว! อ่านคำใบ้ด้านล่างแล้วเลือกคำตอบได้เลย');
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const message = errorMessage(err, 'ใช้เรดาร์คำใบ้ไม่สำเร็จ กรุณาลองอีกครั้ง');
+      if (err instanceof ArenaRunError && err.status === 409 && message.includes('ไปแล้ว')) {
+        setHintUsed(true);
+      }
+      setPowerUpError(message);
+    } finally {
+      if (mountedRef.current) setPowerUpBusy(null);
+    }
   };
 
-  const handleUseHintRadar = () => {
-    if (showHint || !currentQuestion) return;
-    if (!onConsumePowerUp('hintRadar')) return;
-    playPowerUpSound();
-    setShowHint(true);
+  /**
+   * Heart boost (once/run, hearts +1 with no cap): hearts come from the
+   * server state in the response, never guessed locally. A 409 consumes
+   * nothing — show its Thai reason in the banner.
+   */
+  const handleUseHeartBoost = async () => {
+    if (!runId || busy || powerUpBusy || heartUsed || gameOver || serverSummary) return;
+    setPowerUpBusy('heart');
+    setPowerUpError(null);
+    try {
+      const res = await heartBoostArenaRun(runId, runState ?? undefined);
+      if (!mountedRef.current) return;
+      onConsumePowerUp('heartTimeBoost');
+      decrementDisplayedCount('heartTimeBoost');
+      setHeartUsed(true);
+      setRunState(res.state);
+      playPowerUpSound();
+      setBannerText(`ฟื้นหัวใจ +1 แล้ว! ตอนนี้มีหัวใจ ${res.state.hearts} ดวง ลุยต่อได้เลย`);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      const message = errorMessage(err, 'ใช้ไอเทมฟื้นหัวใจไม่สำเร็จ กรุณาลองอีกครั้ง');
+      if (err instanceof ArenaRunError && err.status === 409 && message.includes('ไปแล้ว')) {
+        setHeartUsed(true);
+      }
+      setPowerUpError(message);
+    } finally {
+      if (mountedRef.current) setPowerUpBusy(null);
+    }
   };
 
   if (phase === 'ERROR') {
     return (
       <div className="mx-auto max-w-2xl rounded-2xl border border-rose-200 bg-rose-50 p-8 text-center">
-        <div className="text-base font-bold text-rose-800">โหลดคำถามหอคอยไม่สำเร็จ</div>
+        <div className="text-base font-bold text-rose-800">เริ่มรอบหอคอยไม่สำเร็จ</div>
         <p className="mt-2 text-sm text-rose-700">
-          {loadError ?? 'เชื่อมต่อคลังข้อสอบหลักไม่สำเร็จ กรุณาลองใหม่'}
+          {loadError ?? 'เชื่อมต่อเซิร์ฟเวอร์เกมไม่สำเร็จ กรุณาลองใหม่'}
         </p>
         <div className="mt-5 flex flex-wrap justify-center gap-3">
           <button
             type="button"
-            onClick={() => void loadTowerSession()}
-            className="min-h-[44px] rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+            disabled={busy}
+            onClick={() => void loadTowerRun()}
+            className="min-h-[44px] rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
           >
-            ลองโหลดใหม่
+            ลองเริ่มใหม่
           </button>
           <button
             type="button"
@@ -514,15 +597,13 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
       <div className="mx-auto flex max-w-2xl flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-12 text-center">
         <Loader2 className="h-8 w-8 animate-spin text-amber-600" />
         <p className="mt-3 text-sm font-semibold text-slate-800">
-          กำลังเปิดประตูหอคอยนักปราชญ์และเตรียมคลังข้อสอบ...
+          กำลังเปิดประตูหอคอยนักปราชญ์และเตรียมคำถามจากเซิร์ฟเวอร์...
         </p>
       </div>
     );
   }
 
   if (phase === 'MILESTONE_CHOICE') {
-    const cashOutCoins = Math.round(vaultCoins * multiplier);
-    const nextMult = Number((multiplier + 0.25).toFixed(2));
     return (
       <div className="mx-auto max-w-2xl space-y-5">
         <div className="overflow-hidden rounded-2xl border border-amber-300 bg-white shadow-sm">
@@ -539,10 +620,10 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
             <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-900/40 to-transparent" />
             <div className="absolute bottom-4 left-5 right-5 text-white">
               <div className="text-xs font-semibold text-amber-300">
-                ผ่านด่านมินิบอสชั้นที่ {floor} สำเร็จ!
+                ผ่านด่านมินิบอสชั้นที่ {floorsCleared} สำเร็จ!
               </div>
               <h2 className="mt-0.5 text-xl font-bold sm:text-2xl">
-                เลือกรับสมบัติลงหอ หรือเสี่ยงลุยชั้นที่ {floor + 1} ต่อ?
+                เลือกรับรางวัลลงหอ หรือเสี่ยงลุยชั้นที่ {floorsCleared + 1} ต่อ?
               </h2>
             </div>
           </div>
@@ -550,9 +631,13 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
           <div className="p-6">
             <div className="grid grid-cols-3 gap-3 rounded-xl bg-amber-50/70 p-4 text-center tabular-nums">
               <div>
-                <div className="text-xs text-slate-500">สมบัติในหีบตอนนี้</div>
+                <div className="text-xs text-slate-500">รางวัลประมาณการ</div>
                 <div className="mt-1 font-mono text-lg font-bold text-amber-700">
-                  {cashOutCoins} เหรียญ
+                  ~{estimatedCoins} เหรียญ
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  เซิร์ฟเวอร์ตัดสินตอนจบ สูงสุด {rewardRules.maxCoinsPerRun} เหรียญ /{' '}
+                  {rewardRules.maxXpPerRun} XP ต่อรอบ
                 </div>
               </div>
               <div>
@@ -564,48 +649,45 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
               <div>
                 <div className="text-xs text-slate-500">หัวใจคงเหลือ</div>
                 <div className="mt-1 font-mono text-lg font-bold text-rose-600">
-                  {hearts}/{MAX_HEARTS}
+                  {hearts}/{Math.max(MAX_HEARTS, hearts)}
                 </div>
               </div>
             </div>
 
+            {actionError && (
+              <div className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+                {actionError}
+              </div>
+            )}
+
             <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
               <button
                 type="button"
-                onClick={() =>
-                  void completeTowerRun({
-                    cashedOut: true,
-                    finalFloorsCleared: floorsCleared,
-                    finalCorrect: correctCount,
-                    finalTotal: totalAnswered,
-                    finalMaxCombo: maxCombo,
-                    finalVaultCoins: vaultCoins,
-                    finalVaultXp: vaultXp,
-                    finalMultiplier: multiplier,
-                  })
-                }
-                className="flex min-h-[56px] flex-col items-center justify-center rounded-xl border-2 border-emerald-500 bg-emerald-50 px-4 py-3 text-center transition-colors hover:bg-emerald-100"
+                disabled={busy}
+                onClick={() => void finishRun(true)}
+                className="flex min-h-[56px] flex-col items-center justify-center rounded-xl border-2 border-emerald-500 bg-emerald-50 px-4 py-3 text-center transition-colors hover:bg-emerald-100 disabled:opacity-50"
               >
                 <span className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-900">
                   <ShieldCheck className="h-4 w-4" />
-                  รับสมบัติลงหอปลอดภัย
+                  รับรางวัลลงหอปลอดภัย
                 </span>
                 <span className="mt-0.5 text-xs text-emerald-700">
-                  การันตีรับเต็ม +{cashOutCoins} เหรียญทันที
+                  จบรอบตอนนี้ เซิร์ฟเวอร์คำนวณรางวัลจริงให้ทันที
                 </span>
               </button>
 
               <button
                 type="button"
-                onClick={handlePushLuckNextTier}
-                className="flex min-h-[56px] flex-col items-center justify-center rounded-xl bg-slate-900 px-4 py-3 text-center text-white transition-colors hover:bg-slate-800"
+                disabled={busy}
+                onClick={() => void handlePushLuck()}
+                className="flex min-h-[56px] flex-col items-center justify-center rounded-xl bg-slate-900 px-4 py-3 text-center text-white transition-colors hover:bg-slate-800 disabled:opacity-50"
               >
                 <span className="inline-flex items-center gap-1.5 text-sm font-bold text-amber-300">
                   <Crown className="h-4 w-4" />
-                  เสี่ยงลุยชั้นที่ {floor + 1} ต่อ!
+                  เสี่ยงลุยชั้นที่ {floorsCleared + 1} ต่อ!
                 </span>
                 <span className="mt-0.5 text-xs text-slate-200">
-                  ตัวคูณเพิ่มเป็น x{nextMult} + ฟื้นหัวใจ +1 ดวง
+                  {busy ? 'กำลังเชื่อมต่อเซิร์ฟเวอร์...' : 'ตัวคูณรางวัลเพิ่มขึ้นตามที่เซิร์ฟเวอร์กำหนด'}
                 </span>
               </button>
             </div>
@@ -615,12 +697,15 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     );
   }
 
-  if (phase === 'SUMMARY' && summary) {
+  if (phase === 'SUMMARY' && summary && serverSummary) {
     const isRecord = summary.floorsCleared > bestTowerFloor && summary.floorsCleared > 0;
     const accuracy =
       summary.totalAnswered > 0
         ? Math.round((summary.correctCount / summary.totalAnswered) * 100)
         : 0;
+    const capped =
+      serverSummary.coinsRequested > serverSummary.coinsGranted ||
+      serverSummary.xpRequested > serverSummary.xpGranted;
 
     return (
       <div className="mx-auto max-w-2xl space-y-5">
@@ -634,7 +719,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
           <h2 className="mt-1 text-2xl font-bold text-slate-900">
             {summary.cashedOut
               ? `ลงหออย่างผู้ชนะ! พิชิตครบ ${summary.floorsCleared} ชั้น`
-              : `สู้ได้ยอดเยี่ยม! ไปถึงชั้นที่ ${summary.floorsCleared}`}
+              : `สู้ได้ยอดเยี่ยม! พิชิตได้ ${summary.floorsCleared} ชั้น`}
           </h2>
           {isRecord && (
             <p className="mt-1 text-sm font-semibold text-emerald-700">
@@ -662,18 +747,35 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">รางวัลสุทธิ</div>
-              <div className="mt-1 font-mono text-sm font-bold text-amber-700 tabular-nums">
-                โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP
+              <div className="text-xs text-slate-500">รางวัลที่ได้รับจริง</div>
+              <div className="mt-1 font-mono text-base font-bold text-amber-700 tabular-nums">
+                +{summary.coinsEarned} เหรียญ · +{summary.xpEarned} XP
               </div>
             </div>
           </div>
 
+          {(summary.rewardNoteTh || capped || !serverSummary.eligible) && (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-sm leading-relaxed text-amber-900">
+              {summary.rewardNoteTh ? (
+                <p>{summary.rewardNoteTh}</p>
+              ) : !serverSummary.eligible ? (
+                <p>รอบนี้ยังไม่เข้าเงื่อนไขรับรางวัลตามกติกาของเซิร์ฟเวอร์</p>
+              ) : null}
+              {capped && (
+                <p className="mt-1 text-xs text-amber-800 tabular-nums">
+                  คะแนนรอบนี้คิดเป็น {serverSummary.coinsRequested} เหรียญ /{' '}
+                  {serverSummary.xpRequested} XP แต่ได้รับจริงตามเพดานรางวัลของเซิร์ฟเวอร์
+                </p>
+              )}
+            </div>
+          )}
+
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
-              onClick={() => void loadTowerSession()}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+              disabled={busy}
+              onClick={() => void loadTowerRun()}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <RotateCcw className="h-4 w-4" />
               ปีนหอคอยอีกครั้ง
@@ -690,6 +792,10 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
       </div>
     );
   }
+
+  const questionSubject = question && SUBJECT_KEYS.includes(question.subject as SubjectKey)
+    ? (question.subject as SubjectKey)
+    : undefined;
 
   return (
     <div className="mx-auto max-w-4xl space-y-4">
@@ -709,8 +815,9 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={onExit}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/20 bg-slate-950/60 px-3 text-xs font-semibold text-white hover:bg-slate-900 whitespace-nowrap shrink-0"
+                disabled={busy}
+                onClick={handleExitClick}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-white/20 bg-slate-950/60 px-3 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
               >
                 <ArrowLeft className="h-4 w-4" />
                 ออก
@@ -718,7 +825,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-amber-300">
                   <span className="font-bold">
-                    {zoneInfo.isMiniBoss ? 'ด่านมินิบอสสมบัติ x2' : zoneInfo.zoneTh}
+                    {zoneInfo.isMiniBoss ? 'ด่านมินิบอสสมบัติ' : zoneInfo.zoneTh}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>{zoneInfo.tierLabel}</span>
@@ -730,8 +837,8 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-4 text-xs sm:text-sm tabular-nums">
-              <div className="flex items-center gap-1" aria-label={`หัวใจ ${hearts} จาก ${MAX_HEARTS}`}>
-                {Array.from({ length: MAX_HEARTS }).map((_, i) => (
+              <div className="flex items-center gap-1" aria-label={`หัวใจ ${hearts} จาก ${Math.max(MAX_HEARTS, hearts)}`}>
+                {Array.from({ length: Math.max(MAX_HEARTS, hearts) }).map((_, i) => (
                   <Heart
                     key={i}
                     className={`h-4 w-4 ${
@@ -740,9 +847,12 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
                   />
                 ))}
               </div>
-              <div className="flex items-center gap-1 font-mono font-bold text-amber-300">
+              <div
+                className="flex items-center gap-1 font-mono font-bold text-amber-300"
+                title="ประมาณการ เซิร์ฟเวอร์ตัดสินตอนจบ"
+              >
                 <Coins className="h-4 w-4" />
-                หีบ {Math.round(vaultCoins * multiplier)}
+                หีบ ~{estimatedCoins}/{rewardRules.maxCoinsPerRun}
               </div>
               <div className="flex items-center gap-1 font-mono font-bold text-orange-300">
                 <Flame className="h-4 w-4" />
@@ -756,53 +866,156 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
           </div>
 
           <p className="relative mt-2.5 text-xs text-slate-200">{bannerText}</p>
+          <p className="relative mt-1 text-[11px] text-slate-400 tabular-nums">
+            รางวัลในหีบเป็นประมาณการ (~{estimatedCoins} เหรียญ / ~{estimatedXp} XP)
+            เซิร์ฟเวอร์ตัดสินตอนจบ สูงสุด {rewardRules.maxCoinsPerRun} เหรียญ /{' '}
+            {rewardRules.maxXpPerRun} XP ต่อรอบ
+          </p>
         </div>
       </div>
+
+      {showExitConfirm && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5">
+          <div className="text-sm font-bold text-amber-900">ออกจากหอคอยตอนนี้?</div>
+          <p className="mt-1 text-sm text-amber-800">
+            พิชิตไปแล้ว {floorsCleared} ชั้น เลือกจบรอบเพื่อรับรางวัลตามที่เซิร์ฟเวอร์คำนวณ
+            หรือทิ้งรอบนี้โดยไม่รับรางวัล
+          </p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void finishRun(true)}
+              className="min-h-[44px] rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              จบรอบและรับรางวัล
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void abandonAndExit()}
+              className="min-h-[44px] rounded-xl border border-rose-300 bg-white px-5 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+            >
+              ทิ้งรอบ ไม่รับรางวัล
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setShowExitConfirm(false)}
+              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+            >
+              ปีนต่อ
+            </button>
+          </div>
+          {actionError && <p className="mt-3 text-sm text-rose-700">{actionError}</p>}
+        </div>
+      )}
 
       {/* Power-up Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={Boolean(revealed) || eliminatedChoices.length > 0 || (powerUps.fiftyFifty ?? 0) <= 0}
+            disabled={
+              busy ||
+              Boolean(powerUpBusy) ||
+              Boolean(revealed) ||
+              eliminatedChoices.length > 0 ||
+              fiftyUnsupported ||
+              displayedCounts.fiftyFifty <= 0
+            }
             onClick={() => void handleUseFiftyFifty()}
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-45 whitespace-nowrap"
           >
             <Scissors className="h-3.5 w-3.5 text-sky-600" />
-            ตัดช้อยส์ 50:50 ({powerUps.fiftyFifty ?? 0})
+            ตัดช้อยส์ 50:50 ({displayedCounts.fiftyFifty})
           </button>
           <button
             type="button"
-            disabled={hearts >= MAX_HEARTS || (powerUps.heartTimeBoost ?? 0) <= 0}
-            onClick={handleUseHeartBoost}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-45 whitespace-nowrap"
+            disabled={busy || Boolean(powerUpBusy) || heartUsed || gameOver || Boolean(serverSummary)}
+            onClick={() => void handleUseHeartBoost()}
+            title={heartUsed ? 'ใช้ไอเทมฟื้นหัวใจในรอบนี้ไปแล้ว' : 'ฟื้นหัวใจ +1 (ใช้ได้ครั้งเดียวต่อรอบ)'}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 text-xs font-semibold text-rose-800 hover:bg-rose-100 disabled:opacity-45 whitespace-nowrap"
           >
-            <Heart className="h-3.5 w-3.5 text-rose-600" />
-            ฟื้นหัวใจ +1 ({powerUps.heartTimeBoost ?? 0})
+            {powerUpBusy === 'heart' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-rose-600" />
+            ) : (
+              <Heart className="h-3.5 w-3.5 text-rose-600" />
+            )}
+            {powerUpBusy === 'heart'
+              ? 'กำลังฟื้นหัวใจ…'
+              : heartUsed
+                ? `ฟื้นหัวใจ +1 (ใช้แล้ว · เหลือ ${displayedCounts.heartTimeBoost})`
+                : `ฟื้นหัวใจ +1 (${displayedCounts.heartTimeBoost})`}
           </button>
           <button
             type="button"
-            disabled={showHint || (powerUps.hintRadar ?? 0) <= 0}
-            onClick={handleUseHintRadar}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-45 whitespace-nowrap"
+            disabled={busy || Boolean(powerUpBusy) || Boolean(revealed) || hintUsed}
+            onClick={() => void handleUseHint()}
+            title={hintUsed ? 'ใช้เรดาร์คำใบ้ในรอบนี้ไปแล้ว' : 'เปิดคำใบ้ของข้อนี้ (ใช้ได้ครั้งเดียวต่อรอบ)'}
+            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-45 whitespace-nowrap"
           >
-            <HelpCircle className="h-3.5 w-3.5 text-amber-600" />
-            เปิดคำใบ้ ({powerUps.hintRadar ?? 0})
+            {powerUpBusy === 'hint' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-600" />
+            ) : (
+              <HelpCircle className="h-3.5 w-3.5 text-amber-600" />
+            )}
+            {powerUpBusy === 'hint'
+              ? 'กำลังเปิดคำใบ้…'
+              : hintUsed
+                ? `เปิดคำใบ้ (ใช้แล้ว · เหลือ ${displayedCounts.hintRadar})`
+                : `เปิดคำใบ้ (${displayedCounts.hintRadar})`}
           </button>
         </div>
 
-        <div className="text-xs font-medium text-slate-500 tabular-nums">
-          ตอบไว ≤ {SPEED_CRIT_THRESHOLD_SEC} วิ รับโบนัส +6 เหรียญ
+        <div className="text-xs font-medium text-slate-500">
+          ไอเทมแต่ละชนิดใช้ได้ครั้งเดียวต่อรอบ หักจากกระเป๋าเมื่อใช้สำเร็จเท่านั้น
+          {fiftyUnsupported ? ' · 50:50 ใช้ไม่ได้ในรอบนี้' : ''}
         </div>
       </div>
 
+      {powerUpError && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
+        >
+          {powerUpError}
+        </div>
+      )}
+
+      {hintText && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm leading-relaxed text-amber-900"
+        >
+          <HelpCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+          <span>
+            <span className="font-bold">คำใบ้: </span>
+            {hintText}
+          </span>
+        </div>
+      )}
+
+      {actionError && !showExitConfirm && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void finishRun(floorsCleared >= 5)}
+            className="min-h-[38px] rounded-lg border border-rose-300 bg-white px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap"
+          >
+            จบรอบเพื่อซิงก์สรุปผล
+          </button>
+        </div>
+      )}
+
       {/* Active Question Card */}
-      {currentQuestion && (
+      {question && (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
             <span className="font-semibold text-slate-700">
-              {currentQuestion.topic}
-              {currentQuestion.subtopic ? ` · ${currentQuestion.subtopic}` : ''}
+              {question.subjectLabel || question.subject}
             </span>
             <span className="font-mono tabular-nums">
               ชั้นที่ {floor} · ตัวคูณ x{multiplier}
@@ -810,27 +1023,21 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
           </div>
 
           <h3 className="mt-3 text-base font-bold leading-relaxed text-slate-900 sm:text-lg">
-            {currentQuestion.question}
+            {question.questionText}
           </h3>
 
-          {currentQuestion.illustration_type && currentQuestion.illustration_type !== 'none' && (
+          {question.illustration_type && question.illustration_type !== 'none' && (
             <div className="mt-3">
               <QuestionIllustration
-                type={currentQuestion.illustration_type}
-                data={currentQuestion.illustration_data}
+                type={question.illustration_type}
+                data={question.illustration_data ?? undefined}
                 compact
               />
             </div>
           )}
 
-          {showHint && currentQuestion.hint && (
-            <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-900">
-              <span className="font-bold">คำใบ้เรดาร์:</span> {currentQuestion.hint}
-            </div>
-          )}
-
           <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {currentQuestion.choices.map((choice, idx) => {
+            {question.choices.map((choice, idx) => {
               const isEliminated = eliminatedChoices.includes(idx);
               const isChosen = revealed?.chosenIndex === idx;
               const isCorrectChoice = revealed?.correctIndex === idx;
@@ -854,7 +1061,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
                 <button
                   key={idx}
                   type="button"
-                  disabled={Boolean(revealed) || isEliminated || submittingAnswer}
+                  disabled={Boolean(revealed) || isEliminated || busy || Boolean(powerUpBusy)}
                   onClick={() => void handleSelectChoice(idx)}
                   className={`flex min-h-[54px] items-start gap-3 rounded-xl border-2 p-3.5 text-left text-sm font-medium transition-colors ${btnStyle}`}
                 >
@@ -872,6 +1079,13 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
               );
             })}
           </div>
+
+          {busy && !revealed && (
+            <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              กำลังส่งให้เซิร์ฟเวอร์ตรวจ...
+            </p>
+          )}
 
           {revealed && (
             <div className="mt-5 space-y-4 border-t border-slate-200 pt-4">
@@ -892,31 +1106,46 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
 
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => void handleAdvanceFloor()}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
                 >
-                  {hearts <= 0
-                    ? 'ดูสรุปรางวัลหอคอย'
-                    : revealed.isCorrect && floor % 5 === 0
-                    ? 'เปิดหีบสมบัติมินิบอส!'
-                    : revealed.isCorrect
-                    ? `ขึ้นชั้นที่ ${floor + 1}`
-                    : 'แก้ตัวข้อถัดไป'}
-                  <ArrowRight className="h-4 w-4" />
+                  {busy ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      กำลังเชื่อมต่อเซิร์ฟเวอร์...
+                    </>
+                  ) : gameOver || hearts <= 0 ? (
+                    'ดูสรุปรางวัลหอคอย'
+                  ) : revealed.isCorrect &&
+                    floorsCleared > 0 &&
+                    floorsCleared % 5 === 0 &&
+                    floorsCleared > lastMilestoneRef.current ? (
+                    'เปิดหีบสมบัติมินิบอส!'
+                  ) : revealed.isCorrect ? (
+                    'ไปชั้นถัดไป'
+                  ) : (
+                    'แก้ตัวข้อถัดไป'
+                  )}
+                  {!busy && <ArrowRight className="h-4 w-4" />}
                 </button>
               </div>
+
+              {revealed.flagged && (
+                <p className="text-xs text-slate-500">
+                  เซิร์ฟเวอร์บันทึกคำตอบข้อนี้ไว้เพื่อตรวจสอบความเร็วในการตอบ
+                </p>
+              )}
 
               {revealed.explanation && (
                 <ExplanationModeBox
                   explanation={revealed.explanation}
-                  question={currentQuestion.question}
-                  subject={currentQuestion.subject}
-                  topic={currentQuestion.topic}
-                  subtopic={currentQuestion.subtopic}
-                  hint={currentQuestion.hint}
-                  choices={currentQuestion.choices}
+                  question={question.questionText}
+                  subject={questionSubject}
+                  topic={question.subjectLabel || undefined}
+                  choices={question.choices}
                   correctIndex={revealed.correctIndex}
-                  questionKey={`tower-${currentQuestion.id}`}
+                  questionKey={`tower-${question.id}`}
                   compact
                 />
               )}

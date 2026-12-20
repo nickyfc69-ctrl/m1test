@@ -36,16 +36,27 @@ import {
   CHOICE_LABELS,
   GRADE_LEVEL_LABELS,
   GradeLevel,
-  Question,
+  IllustrationType,
   SUBJECT_MAP,
   SubjectKey,
 } from '../types/exam';
 import {
-  createSecureExamSession,
-  requestPracticeLifeline5050,
-  saveSecureExamAnswer,
-  submitSecureExamSession,
-} from '../lib/secureExamClient';
+  ArenaBossMode,
+  ArenaBossQuestion,
+  ArenaBossRewardRules,
+  ArenaBossRunError,
+  ArenaBossRunSummary,
+  ArenaBossState,
+  DEFAULT_ARENA_BOSS_REWARD_RULES,
+  abandonArenaBossRun,
+  answerArenaBossRun,
+  fiftyArenaBossRun,
+  finishArenaBossRun,
+  heartBoostArenaBossRun,
+  hintArenaBossRun,
+  nextArenaBossRun,
+  startArenaBossRun,
+} from '../lib/arenaBossClient';
 import {
   ARENA_BADGES,
   ARENA_BOSSES,
@@ -155,7 +166,37 @@ interface RevealedStepState {
   explanation: string;
   damageDealt?: number;
   isCrit?: boolean;
+  flagged?: boolean;
 }
+
+/** คำถามข้อปัจจุบันจากเซิร์ฟเวอร์ ปรับรูปให้ตรงกับที่ stage ใช้แสดงผล */
+interface ArenaStageQuestion {
+  id: string;
+  subject: SubjectKey | null;
+  subjectLabel: string;
+  question: string;
+  choices: string[];
+  illustration_type: IllustrationType;
+  illustration_data: Record<string, unknown> | null;
+}
+
+interface ArenaRunErrorState {
+  kind: 'answer' | 'next' | 'finish' | 'abandon' | 'fifty';
+  message: string;
+  status: number | null;
+}
+
+const adaptArenaQuestion = (q: ArenaBossQuestion): ArenaStageQuestion => ({
+  id: q.id,
+  subject: (Object.keys(SUBJECT_MAP) as SubjectKey[]).includes(q.subject as SubjectKey)
+    ? (q.subject as SubjectKey)
+    : null,
+  subjectLabel: q.subjectLabel,
+  question: q.questionText,
+  choices: q.choices,
+  illustration_type: q.illustration_type,
+  illustration_data: q.illustration_data,
+});
 
 interface RunSummaryData {
   mode: 'boss' | 'blitz';
@@ -169,6 +210,11 @@ interface RunSummaryData {
   coinBreakdown?: CoinBreakdownItem[];
   bossConfig?: ArenaBossConfig;
   blitzSubject?: SubjectKey | 'all' | 'onet';
+  rewardNoteTh?: string;
+  coinsRequested?: number;
+  xpRequested?: number;
+  eligible?: boolean;
+  durationSec?: number;
 }
 
 const MAX_HEARTS = 3;
@@ -356,21 +402,39 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeBoss, setActiveBoss] = useState<ArenaBossConfig | null>(null);
   const [blitzSubject, setBlitzSubject] = useState<SubjectKey | 'all' | 'onet'>('onet');
-  const [sessionId, setSessionId] = useState<string | null>(null);
-  const [isOfflineRun, setIsOfflineRun] = useState(false);
-  const [questions, setQuestions] = useState<Question[]>([]);
-  const [qIndex, setQIndex] = useState(0);
+  // รอบปราบบอส / Speed Blitz ตัดสินบนเซิร์ฟเวอร์ (arena runs)
+  const [currentQuestion, setCurrentQuestion] = useState<ArenaStageQuestion | null>(null);
   const [bossHp, setBossHp] = useState(100);
+  const [bossMaxHp, setBossMaxHp] = useState(100);
   const [hearts, setHearts] = useState(MAX_HEARTS);
   const [combo, setCombo] = useState(0);
   const [maxCombo, setMaxCombo] = useState(0);
   const [correctCount, setCorrectCount] = useState(0);
   const [answeredCount, setAnsweredCount] = useState(0);
   const [blitzTimeLeft, setBlitzTimeLeft] = useState(BLITZ_START_SECONDS);
+  const [blitzDeadlineAt, setBlitzDeadlineAt] = useState<number | null>(null);
+  const [rewardRules, setRewardRules] = useState<ArenaBossRewardRules>(
+    DEFAULT_ARENA_BOSS_REWARD_RULES.boss
+  );
+  const [runError, setRunError] = useState<ArenaRunErrorState | null>(null);
+  const [fiftyUnsupported, setFiftyUnsupported] = useState(false);
+  const [fiftyBusy, setFiftyBusy] = useState(false);
+  // Hint radar / heart-time boost (once per run, server-consumed):
+  // counts are snapshotted at run start and decremented only on success,
+  // so a mid-run economy resync cannot double-decrement the display.
+  const [hintText, setHintText] = useState<string | null>(null);
+  const [hintUsed, setHintUsed] = useState(false);
+  const [heartUsed, setHeartUsed] = useState(false);
+  const [powerUpBusy, setPowerUpBusy] = useState<'hint' | 'heart' | null>(null);
+  const [powerUpError, setPowerUpError] = useState<string | null>(null);
+  const [powerUpBaseCounts, setPowerUpBaseCounts] = useState({ heartTimeBoost: 0, hintRadar: 0 });
+  const [advancingQuestion, setAdvancingQuestion] = useState(false);
+  const [finishingRun, setFinishingRun] = useState(false);
+  const [showExitConfirm, setShowExitConfirm] = useState(false);
+  const [runEnded, setRunEnded] = useState(false);
   const [submittingAnswer, setSubmittingAnswer] = useState(false);
   const [revealed, setRevealed] = useState<RevealedStepState | null>(null);
   const [eliminatedIndices, setEliminatedIndices] = useState<number[]>([]);
-  const [hintRevealed, setHintRevealed] = useState(false);
   const [bossShaking, setBossShaking] = useState(false);
   const [floatingCallout, setFloatingCallout] = useState<string | null>(null);
   const [summaryData, setSummaryData] = useState<RunSummaryData | null>(null);
@@ -393,12 +457,26 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const economySeqRef = useRef(0);
 
   const blitzTimerRef = useRef<number | null>(null);
+  const blitzAutoAdvanceRef = useRef<number | null>(null);
+  const arenaRunIdRef = useRef<string | null>(null);
+  const arenaRunModeRef = useRef<ArenaBossMode>('boss');
+  const activeBossRef = useRef<ArenaBossConfig | null>(null);
+  const blitzSubjectRef = useRef<SubjectKey | 'all' | 'onet'>('onet');
+  const currentQuestionRef = useRef<ArenaStageQuestion | null>(null);
+  const pendingNextQuestionRef = useRef<ArenaStageQuestion | null>(null);
+  const pendingSummaryRef = useRef<ArenaBossRunSummary | null>(null);
+  const pendingGameOverRef = useRef(false);
+  const pendingAnswerChoiceRef = useRef<number | null>(null);
+  const blitzDeadlineAtRef = useRef<number | null>(null);
+  const heartsRef = useRef(MAX_HEARTS);
+  const runBusyRef = useRef(false);
+  const finishingRunRef = useRef(false);
+  const summaryAppliedRunIdRef = useRef<string | null>(null);
+  const lastBlitzTickSecRef = useRef<number | null>(null);
+  const lastFinishFailMsRef = useRef(0);
   const runStartMsRef = useRef<number>(Date.now());
   const sideGameStartMsRef = useRef<number>(Date.now());
   const questionStartMsRef = useRef<number>(Date.now());
-  const correctRef = useRef(0);
-  const answeredRef = useRef(0);
-  const maxComboRef = useRef(0);
   const profileRef = useRef(profile);
   profileRef.current = profile;
 
@@ -418,9 +496,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     totalAnswered: p.totalArenaAnswered,
   }), []);
 
-  correctRef.current = correctCount;
-  answeredRef.current = answeredCount;
-  maxComboRef.current = maxCombo;
 
   useEffect(() => {
     const loaded = loadArenaProfile(userId);
@@ -567,8 +642,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     [economy]
   );
 
-  const currentQuestion = questions[qIndex] ?? null;
-
   const stopBlitzTimer = useCallback(() => {
     if (blitzTimerRef.current !== null) {
       window.clearInterval(blitzTimerRef.current);
@@ -576,159 +649,370 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     }
   }, []);
 
-  const finishSpeedBlitz = useCallback(() => {
+  const clearBlitzAutoAdvance = useCallback(() => {
+    if (blitzAutoAdvanceRef.current !== null) {
+      window.clearTimeout(blitzAutoAdvanceRef.current);
+      blitzAutoAdvanceRef.current = null;
+    }
+  }, []);
+
+  /** อัปเดตจอจาก state ที่เซิร์ฟเวอร์ส่งมาเท่านั้น (HP/หัวใจ/คอมโบ/เวลา) */
+  const applyServerState = useCallback((state: ArenaBossState, mode: ArenaBossMode) => {
+    setCombo(state.combo);
+    setMaxCombo(state.maxCombo);
+    setCorrectCount(state.correct);
+    setAnsweredCount(state.answered);
+    if (state.bossHp !== null) setBossHp(Math.max(0, state.bossHp));
+    if (state.maxHp !== null && state.maxHp > 0) setBossMaxHp(state.maxHp);
+    if (state.hearts !== null) {
+      heartsRef.current = Math.max(0, state.hearts);
+      setHearts(Math.max(0, state.hearts));
+    }
+    if (mode === 'blitz' && state.deadlineAt !== null) {
+      blitzDeadlineAtRef.current = state.deadlineAt;
+      setBlitzDeadlineAt(state.deadlineAt);
+      setBlitzTimeLeft(Math.max(0, Math.ceil((state.deadlineAt - Date.now()) / 1000)));
+    }
+  }, []);
+
+  const resetArenaRunUi = useCallback(() => {
+    clearBlitzAutoAdvance();
     stopBlitzTimer();
-    const finalCorrect = correctRef.current;
-    const finalAnswered = answeredRef.current;
-    const finalCombo = maxComboRef.current;
-    // โหมดฝึกในเครื่อง: ไม่ให้เหรียญ/XP รางวัลจริงมาจากแมตช์เซิร์ฟเวอร์/ภารกิจ/หีบเท่านั้น
+    pendingNextQuestionRef.current = null;
+    pendingSummaryRef.current = null;
+    pendingGameOverRef.current = false;
+    pendingAnswerChoiceRef.current = null;
+    blitzDeadlineAtRef.current = null;
+    runBusyRef.current = false;
+    finishingRunRef.current = false;
+    lastBlitzTickSecRef.current = null;
+    setRunError(null);
+    setFiftyUnsupported(false);
+    setFiftyBusy(false);
+    setHintText(null);
+    setHintUsed(false);
+    setHeartUsed(false);
+    setPowerUpBusy(null);
+    setPowerUpError(null);
+    setPowerUpBaseCounts({
+      heartTimeBoost: profileRef.current.powerUps.heartTimeBoost ?? 0,
+      hintRadar: profileRef.current.powerUps.hintRadar ?? 0,
+    });
+    setAdvancingQuestion(false);
+    setFinishingRun(false);
+    setShowExitConfirm(false);
+    setRunEnded(false);
+    setRevealed(null);
+    setEliminatedIndices([]);
+    setFloatingCallout(null);
+    setCombo(0);
+    setMaxCombo(0);
+    setCorrectCount(0);
+    setAnsweredCount(0);
+    setBlitzDeadlineAt(null);
+    setBlitzTimeLeft(BLITZ_START_SECONDS);
+    setSubmittingAnswer(false);
+    runStartMsRef.current = Date.now();
+    questionStartMsRef.current = Date.now();
+  }, [clearBlitzAutoAdvance, stopBlitzTimer]);
 
-    if (finalCorrect >= 5) {
-      playVictoryFanfare();
-      triggerConfetti();
-    } else {
-      playCoinCollect();
-    }
+  const clearArenaRunLocal = useCallback(() => {
+    clearBlitzAutoAdvance();
+    stopBlitzTimer();
+    arenaRunIdRef.current = null;
+    currentQuestionRef.current = null;
+    setCurrentQuestion(null);
+    pendingNextQuestionRef.current = null;
+    pendingSummaryRef.current = null;
+    pendingGameOverRef.current = false;
+    pendingAnswerChoiceRef.current = null;
+    blitzDeadlineAtRef.current = null;
+    runBusyRef.current = false;
+    finishingRunRef.current = false;
+    setBlitzDeadlineAt(null);
+    setRunError(null);
+    setShowExitConfirm(false);
+    setRunEnded(false);
+    setRevealed(null);
+    setEliminatedIndices([]);
+    setAdvancingQuestion(false);
+    setFinishingRun(false);
+    setSubmittingAnswer(false);
+  }, [clearBlitzAutoAdvance, stopBlitzTimer]);
 
-    const activeSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
-    const accuracy = finalAnswered > 0 ? Math.round((finalCorrect / finalAnswered) * 100) : 0;
-    const coinBreakdown: CoinBreakdownItem[] = [];
+  /**
+   * แสดงสรุปจากเซิร์ฟเวอร์: เหรียญ/XP คือยอดที่เซิร์ฟเวอร์ให้จริงหลังเพดานรางวัล
+   * โปรไฟล์ในเครื่องบันทึกเฉพาะสถิติ (bonusCoins/bonusXp = 0 เสมอ
+   * ยอดกระเป๋าจริงรีเฟรชจากเซิร์ฟเวอร์เมื่อกลับ HUB)
+   */
+  const applyArenaSummary = useCallback(
+    (summary: ArenaBossRunSummary) => {
+      const runKey = summary.runId || arenaRunIdRef.current;
+      if (runKey && summaryAppliedRunIdRef.current === runKey) return;
+      if (runKey) summaryAppliedRunIdRef.current = runKey;
 
-    let updatedProfileSnap: GameArenaProfile | null = null;
-    commitProfile((prev) => {
-      const next = applyArenaRunCompletion(prev, {
-        kind: 'blitz_finish',
-        bonusCoins: 0,
-        bonusXp: 0,
-        blitzScore: finalCorrect,
+      const mode = summary.mode;
+      const boss = mode === 'boss' ? activeBossRef.current : null;
+      const victory = summary.victory;
+      const starsEarned: 1 | 2 | 3 =
+        heartsRef.current >= 3 ? 3 : heartsRef.current === 2 ? 2 : 1;
+
+      if (victory) {
+        playVictoryFanfare();
+        triggerConfetti();
+      } else if (mode === 'boss') {
+        playWrongBuzz();
+      } else {
+        playCoinCollect();
+      }
+
+      const activeSec = Math.max(
+        1,
+        summary.durationSec > 0
+          ? Math.round(summary.durationSec)
+          : Math.round((Date.now() - runStartMsRef.current) / 1000)
+      );
+      const accuracy =
+        summary.answered > 0
+          ? Math.round((summary.correct / summary.answered) * 100)
+          : summary.accuracy;
+      const coinBreakdown: CoinBreakdownItem[] =
+        summary.coinsGranted > 0
+          ? [
+              {
+                label:
+                  mode === 'boss'
+                    ? 'รางวัลปราบบอสจากเซิร์ฟเวอร์'
+                    : 'รางวัล Speed Blitz จากเซิร์ฟเวอร์',
+                coins: summary.coinsGranted,
+              },
+            ]
+          : [];
+
+      let updatedProfileSnap: GameArenaProfile | null = null;
+      commitProfile((prev) => {
+        const next = applyArenaRunCompletion(prev, {
+          kind: mode === 'boss' ? (victory ? 'boss_victory' : 'boss_defeat') : 'blitz_finish',
+          bossId: boss?.id,
+          bossStarsEarned: mode === 'boss' && victory ? starsEarned : undefined,
+          bonusCoins: 0,
+          bonusXp: 0,
+          blitzScore: mode === 'blitz' ? summary.correct : undefined,
+        });
+        updatedProfileSnap = next;
+        return next;
       });
-      updatedProfileSnap = next;
-      return next;
-    });
-    const finalBalance = profileRef.current.coins;
+      const finalBalance =
+        typeof summary.wallet?.coins === 'number'
+          ? summary.wallet.coins
+          : profileRef.current.coins;
 
-    if (sessionId && !isOfflineRun) {
-      submitSecureExamSession(sessionId, { elapsedSec: activeSec }).catch(() => {});
-    }
-
-    void logUserGameRun({
-      gameMode: 'speed_blitz',
-      title: 'Speed Blitz 60 วินาที',
-      subjectFilter: blitzSubject,
-      victory: finalCorrect >= 5,
-      score: finalCorrect,
-      totalItems: Math.max(finalAnswered, finalCorrect),
-      accuracy,
-      maxCombo: finalCombo,
-      activeSec,
-      coinsEarned: 0,
-      xpEarned: 0,
-      coinBreakdown,
-      balanceAfter: finalBalance,
-      gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
-    });
-    window.setTimeout(() => {
-      void captureAndUploadScreenSnapshot({
-        moduleKey: 'game_arena',
-        screenLabel: 'สรุปผล Speed Blitz 60 วินาที',
-        activityState: 'IN_GAME',
-        triggerReason: 'game_complete',
+      void logUserGameRun({
+        gameMode: mode === 'boss' ? 'boss_battle' : 'speed_blitz',
+        title: mode === 'boss' ? (boss?.nameTh ?? 'Boss Battle') : 'Speed Blitz 60 วินาที',
+        subjectFilter: mode === 'boss' ? boss?.subject : blitzSubjectRef.current,
+        victory,
+        score: summary.correct,
+        totalItems: Math.max(summary.answered, summary.correct),
+        accuracy,
+        maxCombo: summary.maxCombo,
+        starsEarned: mode === 'boss' && victory ? starsEarned : 0,
+        activeSec,
+        coinsEarned: summary.coinsGranted,
+        xpEarned: summary.xpGranted,
+        coinBreakdown,
+        balanceAfter: finalBalance,
+        meta: {
+          bossId: boss?.id ?? null,
+          heartsRemaining: mode === 'boss' ? heartsRef.current : null,
+          arenaRunId: runKey,
+          rewardEligible: summary.eligible,
+          rewardNoteTh: summary.rewardNoteTh || null,
+          coinsRequested: summary.coinsRequested,
+          xpRequested: summary.xpRequested,
+          durationSec: summary.durationSec,
+        },
+        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
       });
-    }, 600);
+      window.setTimeout(() => {
+        void captureAndUploadScreenSnapshot({
+          moduleKey: 'game_arena',
+          screenLabel:
+            mode === 'boss'
+              ? `สรุปผลดวลบอส: ${boss?.nameTh ?? 'Boss Battle'}`
+              : 'สรุปผล Speed Blitz 60 วินาที',
+          activityState: 'IN_GAME',
+          triggerReason: 'game_complete',
+        });
+      }, 600);
 
-    setSummaryData({
-      mode: 'blitz',
-      titleTh: 'Speed Blitz 60 วินาที',
-      victory: finalCorrect >= 5,
-      correctCount: finalCorrect,
-      totalAnswered: finalAnswered,
-      maxCombo: finalCombo,
-      earnedCoins: 0,
-      earnedXp: 0,
-      coinBreakdown,
-      blitzSubject,
-    });
-    setPhase('SUMMARY');
-  }, [blitzSubject, buildCompactProfileSnapshot, commitProfile, isOfflineRun, sessionId, stopBlitzTimer, triggerConfetti, userId]);
+      setSummaryData({
+        mode,
+        titleTh: mode === 'boss' ? (boss?.nameTh ?? 'Boss Battle') : 'Speed Blitz 60 วินาที',
+        victory,
+        correctCount: summary.correct,
+        totalAnswered: summary.answered,
+        maxCombo: summary.maxCombo,
+        earnedCoins: summary.coinsGranted,
+        earnedXp: summary.xpGranted,
+        coinBreakdown,
+        bossConfig: boss ?? undefined,
+        blitzSubject: mode === 'blitz' ? blitzSubjectRef.current : undefined,
+        rewardNoteTh: summary.rewardNoteTh || undefined,
+        coinsRequested: summary.coinsRequested,
+        xpRequested: summary.xpRequested,
+        eligible: summary.eligible,
+        durationSec: summary.durationSec,
+      });
+      clearArenaRunLocal();
+      setPhase('SUMMARY');
+    },
+    [buildCompactProfileSnapshot, clearArenaRunLocal, commitProfile, triggerConfetti]
+  );
 
-  // Speed Blitz countdown loop
+  /**
+   * จบรอบผ่านเซิร์ฟเวอร์เพื่อรับสรุป/รางวัลจริง
+   * ถ้าเซิร์ฟเวอร์ส่งสรุปมากับคำตอบสุดท้ายแล้ว ใช้สรุปนั้นเลยไม่เรียกซ้ำ
+   * คืน false เมื่อยังจบไม่ได้ (กำลังส่งคำตอบ/เปลี่ยนข้อ หรือเรียกเซิร์ฟเวอร์ไม่สำเร็จ)
+   * โดยรอบยังอยู่ครบ กดลองอีกครั้งได้
+   */
+  const finishArenaRun = useCallback(
+    async (fromExpiry = false): Promise<boolean> => {
+      if (pendingSummaryRef.current) {
+        applyArenaSummary(pendingSummaryRef.current);
+        return true;
+      }
+      const runId = arenaRunIdRef.current;
+      if (!runId || finishingRunRef.current || runBusyRef.current) return false;
+      // หมดเวลาแล้วจบไม่สำเร็จ: เว้นช่วงก่อนลองอัตโนมัติรอบถัดไป ไม่ยิงเซิร์ฟเวอร์รัว
+      if (fromExpiry && Date.now() - lastFinishFailMsRef.current < 3000) return false;
+      finishingRunRef.current = true;
+      setFinishingRun(true);
+      clearBlitzAutoAdvance();
+      try {
+        const res = await finishArenaBossRun(runId, arenaRunModeRef.current);
+        applyArenaSummary(res.summary);
+        return true;
+      } catch (err) {
+        lastFinishFailMsRef.current = Date.now();
+        finishingRunRef.current = false;
+        setFinishingRun(false);
+        setRunError({
+          kind: 'finish',
+          message:
+            err instanceof Error ? err.message : 'จบรอบไม่สำเร็จ กรุณาลองอีกครั้ง',
+          status: err instanceof ArenaBossRunError ? err.status : null,
+        });
+        return false;
+      }
+    },
+    [applyArenaSummary, clearBlitzAutoAdvance]
+  );
+
+  /** Speed Blitz หมดเวลา: ให้เซิร์ฟเวอร์สรุปผล (ลองซ้ำทุก tick ถ้ายังติดงานค้าง) */
+  const finishSpeedBlitz = useCallback(() => {
+    void finishArenaRun(true);
+  }, [finishArenaRun]);
+
+  /** ทิ้งรอบโดยไม่รับรางวัล แล้วกลับลานเกม */
+  const abandonArenaRunAndExit = useCallback(async () => {
+    if (pendingSummaryRef.current) {
+      applyArenaSummary(pendingSummaryRef.current);
+      return;
+    }
+    const runId = arenaRunIdRef.current;
+    if (!runId) {
+      clearArenaRunLocal();
+      setPhase('HUB');
+      return;
+    }
+    if (finishingRunRef.current || runBusyRef.current) return;
+    finishingRunRef.current = true;
+    setFinishingRun(true);
+    clearBlitzAutoAdvance();
+    try {
+      await abandonArenaBossRun(runId);
+      clearArenaRunLocal();
+      setPhase('HUB');
+      showToast('ออกจากรอบแล้ว รอบนี้ไม่ได้รับเหรียญ/XP');
+    } catch (err) {
+      const status = err instanceof ArenaBossRunError ? err.status : null;
+      if (status === 404) {
+        // รอบไม่มีบนเซิร์ฟเวอร์แล้ว ออกในเครื่องได้เลย
+        clearArenaRunLocal();
+        setPhase('HUB');
+        showToast('รอบนี้หมดอายุบนเซิร์ฟเวอร์แล้ว กลับลานเกมให้เรียบร้อย');
+        return;
+      }
+      finishingRunRef.current = false;
+      setFinishingRun(false);
+      setRunError({
+        kind: 'abandon',
+        message:
+          err instanceof Error ? err.message : 'ออกจากรอบไม่สำเร็จ กรุณาลองอีกครั้ง',
+        status,
+      });
+    }
+  }, [applyArenaSummary, clearArenaRunLocal, clearBlitzAutoAdvance, showToast]);
+
+  // Speed Blitz countdown: แสดงเวลาจาก deadline ของเซิร์ฟเวอร์เท่านั้น
   useEffect(() => {
-    if (phase !== 'SPEED_BLITZ') {
+    if (phase !== 'SPEED_BLITZ' || blitzDeadlineAt === null) {
       stopBlitzTimer();
       return;
     }
-    blitzTimerRef.current = window.setInterval(() => {
-      setBlitzTimeLeft((prev) => {
-        if (prev <= 1) {
+    const tick = () => {
+      const remainingMs = blitzDeadlineAt - Date.now();
+      const sec = Math.max(0, Math.ceil(remainingMs / 1000));
+      setBlitzTimeLeft(sec);
+      if (sec <= 10 && sec > 0 && lastBlitzTickSecRef.current !== sec) {
+        lastBlitzTickSecRef.current = sec;
+        playTickUrgent();
+      }
+      if (remainingMs <= 0) {
+        if (lastBlitzTickSecRef.current !== 0) {
+          lastBlitzTickSecRef.current = 0;
           playTimeoutSound();
-          window.setTimeout(() => finishSpeedBlitz(), 0);
-          return 0;
         }
-        if (prev <= 6) {
-          playTickUrgent();
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
+        finishSpeedBlitz();
+      }
+    };
+    tick();
+    blitzTimerRef.current = window.setInterval(tick, 200);
     return () => stopBlitzTimer();
-  }, [phase, stopBlitzTimer, finishSpeedBlitz]);
-
+  }, [phase, blitzDeadlineAt, finishSpeedBlitz, stopBlitzTimer]);
 
   const startBossBattle = useCallback(
     async (boss: ArenaBossConfig) => {
+      if (loadingRun) return;
       setLoadingRun(true);
       setLoadError(null);
-      setRevealed(null);
-      setEliminatedIndices([]);
-      setHintRevealed(false);
-      setFloatingCallout(null);
+      resetArenaRunUi();
+      arenaRunModeRef.current = 'boss';
+      activeBossRef.current = boss;
       setActiveBoss(boss);
       setBossHp(boss.maxHp);
+      setBossMaxHp(boss.maxHp);
+      heartsRef.current = MAX_HEARTS;
       setHearts(MAX_HEARTS);
-      setCombo(0);
-      setMaxCombo(0);
-      setCorrectCount(0);
-      setAnsweredCount(0);
-      setQIndex(0);
-      runStartMsRef.current = Date.now();
-      questionStartMsRef.current = Date.now();
+      setRewardRules(DEFAULT_ARENA_BOSS_REWARD_RULES.boss);
 
       try {
-        const res = await createSecureExamSession({
-          mode: 'practice',
-          title: `Boss Battle: ${boss.nameTh}`,
-          subject: boss.subject,
-          subjects: boss.subjects,
-          gradeLevel: boss.gradeLevel ?? currentGrade,
-          sourceTag: boss.sourceTag,
-          count: boss.questionCount,
-          shortfallResolution: 'include_review_repeats',
-        });
-        const mcqOnly = res.questions.filter(
-          (q) => Array.isArray(q.choices) && q.choices.length === 4
-        );
-        if (mcqOnly.length === 0) {
-          throw new Error('ไม่พบข้อสอบปรนัยในชุดนี้');
+        const res = await startArenaBossRun({ mode: 'boss', bossId: boss.id });
+        arenaRunIdRef.current = res.runId;
+        const question = adaptArenaQuestion(res.question);
+        currentQuestionRef.current = question;
+        setCurrentQuestion(question);
+        applyServerState(res.state, 'boss');
+        setRewardRules(res.rewardRules);
+        if (res.cycleReset) {
+          setFloatingCallout('เล่นครบทุกข้อในคลังของบอสตัวนี้แล้ว เริ่มรอบคำถามใหม่ให้เลย!');
         }
-        setSessionId(res.session.id);
-        setIsOfflineRun(false);
-        setQuestions(mcqOnly);
+        runStartMsRef.current = Date.now();
+        questionStartMsRef.current = Date.now();
         playPowerUpSound();
-        playMatchStartSound(); setPhase('BOSS_BATTLE');
-      } catch (err) {
-        // No tiny offline fallback pool (6 items repeated): stay in the
-        // arena with a clear error so the player can retry the main bank.
-        setSessionId(null);
-        setIsOfflineRun(false);
-        setQuestions([]);
-        setLoadError(
-          err instanceof Error
-            ? `โหลดคำถามบอสจากคลังข้อสอบหลักไม่สำเร็จ: ${err.message}`
-            : 'โหลดคำถามบอสจากคลังข้อสอบหลักไม่สำเร็จ กรุณาลองใหม่'
-        );
-      } finally {
-        setLoadingRun(false);
+        playMatchStartSound();
+        setPhase('BOSS_BATTLE');
         void logUserActivityEvent({
           category: 'GAME',
           eventType: 'GAME_STARTED',
@@ -736,7 +1020,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           screenLabel: `Boss Battle: ${boss.nameTh}`,
           activityState: 'IN_GAME',
           title: `เริ่มเล่นดวลบอส: ${boss.nameTh}`,
-          detail: `วิชา ${boss.subject} · เป้าหมาย ${boss.questionCount} ข้อ`,
+          detail: `วิชา ${boss.subject} · รางวัลเซิร์ฟเวอร์สูงสุด ${res.rewardRules.maxCoinsPerRun} เหรียญ/${res.rewardRules.maxXpPerRun} XP ต่อรอบ`,
         });
         window.setTimeout(() => {
           void captureAndUploadScreenSnapshot({
@@ -746,63 +1030,49 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             triggerReason: 'game_start',
           });
         }, 900);
+      } catch (err) {
+        arenaRunIdRef.current = null;
+        currentQuestionRef.current = null;
+        setCurrentQuestion(null);
+        setLoadError(
+          err instanceof Error
+            ? `เริ่มรอบปราบบอสไม่สำเร็จ: ${err.message}`
+            : 'เริ่มรอบปราบบอสไม่สำเร็จ กรุณาลองใหม่'
+        );
+      } finally {
+        setLoadingRun(false);
       }
     },
-    [currentGrade]
+    [applyServerState, loadingRun, resetArenaRunUi]
   );
 
   const startSpeedBlitz = useCallback(
     async (target: SubjectKey | 'all' | 'onet') => {
+      if (loadingRun) return;
       setLoadingRun(true);
       setLoadError(null);
-      setRevealed(null);
-      setEliminatedIndices([]);
-      setHintRevealed(false);
-      setFloatingCallout(null);
+      resetArenaRunUi();
+      arenaRunModeRef.current = 'blitz';
+      blitzSubjectRef.current = target;
       setBlitzSubject(target);
-      setBlitzTimeLeft(BLITZ_START_SECONDS);
-      setCombo(0);
-      setMaxCombo(0);
-      setCorrectCount(0);
-      setAnsweredCount(0);
-      setQIndex(0);
-      runStartMsRef.current = Date.now();
-      questionStartMsRef.current = Date.now();
+      setRewardRules(DEFAULT_ARENA_BOSS_REWARD_RULES.blitz);
 
       try {
-        const isOnet = target === 'onet';
-        const res = await createSecureExamSession({
-          mode: 'practice',
-          title: isOnet ? 'Speed Blitz: O-NET ป.6' : `Speed Blitz: ${target}`,
-          subject: isOnet ? 'all' : target,
-          subjects: isOnet ? ['math', 'thai', 'science', 'english'] : undefined,
-          gradeLevel: isOnet ? 'P6' : currentGrade,
-          sourceTag: isOnet ? 'ONET_P6_BLUEPRINT_80' : undefined,
-          count: 25,
-          shortfallResolution: 'include_review_repeats',
-        });
-        const mcqOnly = res.questions.filter(
-          (q) => Array.isArray(q.choices) && q.choices.length === 4
-        );
-        if (mcqOnly.length === 0) {
-          throw new Error('ไม่พบข้อสอบสำหรับโหมดสายฟ้า');
+        const res = await startArenaBossRun({ mode: 'blitz', subject: target });
+        arenaRunIdRef.current = res.runId;
+        const question = adaptArenaQuestion(res.question);
+        currentQuestionRef.current = question;
+        setCurrentQuestion(question);
+        applyServerState(res.state, 'blitz');
+        setRewardRules(res.rewardRules);
+        if (res.cycleReset) {
+          setFloatingCallout('เล่นครบทุกข้อในคลังชุดนี้แล้ว เริ่มรอบคำถามใหม่ให้เลย!');
         }
-        setSessionId(res.session.id);
-        setIsOfflineRun(false);
-        setQuestions(mcqOnly);
+        runStartMsRef.current = Date.now();
+        questionStartMsRef.current = Date.now();
         playPowerUpSound();
-        playMatchStartSound(); setPhase('SPEED_BLITZ');
-      } catch (err) {
-        setSessionId(null);
-        setIsOfflineRun(false);
-        setQuestions([]);
-        setLoadError(
-          err instanceof Error
-            ? `โหลดคำถามสายฟ้าจากคลังข้อสอบหลักไม่สำเร็จ: ${err.message}`
-            : 'โหลดคำถามสายฟ้าจากคลังข้อสอบหลักไม่สำเร็จ กรุณาลองใหม่'
-        );
-      } finally {
-        setLoadingRun(false);
+        playMatchStartSound();
+        setPhase('SPEED_BLITZ');
         void logUserActivityEvent({
           category: 'GAME',
           eventType: 'GAME_STARTED',
@@ -810,7 +1080,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           screenLabel: `Speed Blitz (${target})`,
           activityState: 'IN_GAME',
           title: `เริ่มเล่น Speed Blitz 60 วิ (${target})`,
-          detail: 'เริ่มโหมดตอบไวจับเวลา 60 วินาที',
+          detail: `แข่งกับเวลาเซิร์ฟเวอร์ 60 วินาที · รางวัลสูงสุด ${res.rewardRules.maxCoinsPerRun} เหรียญ/${res.rewardRules.maxXpPerRun} XP ต่อรอบ`,
         });
         window.setTimeout(() => {
           void captureAndUploadScreenSnapshot({
@@ -820,250 +1090,206 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             triggerReason: 'game_start',
           });
         }, 900);
+      } catch (err) {
+        arenaRunIdRef.current = null;
+        currentQuestionRef.current = null;
+        setCurrentQuestion(null);
+        setLoadError(
+          err instanceof Error
+            ? `เริ่มรอบ Speed Blitz ไม่สำเร็จ: ${err.message}`
+            : 'เริ่มรอบ Speed Blitz ไม่สำเร็จ กรุณาลองใหม่'
+        );
+      } finally {
+        setLoadingRun(false);
       }
     },
-    [currentGrade]
+    [applyServerState, loadingRun, resetArenaRunUi]
   );
 
-  const concludeBossRun = useCallback(
-    (victory: boolean, boss: ArenaBossConfig) => {
-      // โหมดฝึกในเครื่อง: ไม่ให้เหรียญ/XP (boss.rewardCoins/rewardXp เป็นค่าเก่า ไม่ใช้แล้ว)
-      const starsEarned: 1 | 2 | 3 = hearts >= 3 ? 3 : hearts === 2 ? 2 : 1;
-
-      if (victory) {
-        playVictoryFanfare();
-        triggerConfetti();
-      } else {
-        playWrongBuzz();
-      }
-
-      const realElapsedSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
-      const finalCorrect = correctRef.current;
-      const finalAnswered = answeredRef.current;
-      const accuracy = finalAnswered > 0 ? Math.round((finalCorrect / finalAnswered) * 100) : 0;
-      const coinBreakdown: CoinBreakdownItem[] = [];
-
-      let updatedProfileSnap: GameArenaProfile | null = null;
-      commitProfile((prev) => {
-        const next = applyArenaRunCompletion(prev, {
-          kind: victory ? 'boss_victory' : 'boss_defeat',
-          bossId: boss.id,
-          bossStarsEarned: victory ? starsEarned : undefined,
-          bonusCoins: 0,
-          bonusXp: 0,
-        });
-        updatedProfileSnap = next;
-        return next;
+  /**
+   * ไปข้อถัดไป: แจ้งเซิร์ฟเวอร์ผ่าน /next ก่อนสลับข้อที่เซิร์ฟเวอร์ส่งมาแล้ว
+   * ถ้ารอบจบแล้วแสดงสรุป ถ้าไม่มีข้อถัดไปและยังไม่มีสรุปให้เซิร์ฟเวอร์จบรอบ
+   * ถ้าเรียกไม่สำเร็จ รอบยังอยู่ครบ กดลองอีกครั้งได้
+   */
+  const advanceToNextQuestion = useCallback(async () => {
+    if (!arenaRunIdRef.current || runBusyRef.current || finishingRunRef.current) return;
+    if (pendingSummaryRef.current) {
+      applyArenaSummary(pendingSummaryRef.current);
+      return;
+    }
+    if (
+      arenaRunModeRef.current === 'blitz' &&
+      blitzDeadlineAtRef.current !== null &&
+      Date.now() >= blitzDeadlineAtRef.current
+    ) {
+      await finishArenaRun();
+      return;
+    }
+    const nextQuestion = pendingNextQuestionRef.current;
+    const answeredQuestion = currentQuestionRef.current;
+    if (!nextQuestion || !answeredQuestion) {
+      await finishArenaRun();
+      return;
+    }
+    runBusyRef.current = true;
+    setAdvancingQuestion(true);
+    try {
+      const res = await nextArenaBossRun(arenaRunIdRef.current, answeredQuestion.id);
+      if (res.state) applyServerState(res.state, arenaRunModeRef.current);
+      const question = res.nextQuestion ? adaptArenaQuestion(res.nextQuestion) : nextQuestion;
+      pendingNextQuestionRef.current = null;
+      pendingAnswerChoiceRef.current = null;
+      currentQuestionRef.current = question;
+      setCurrentQuestion(question);
+      setRevealed(null);
+      setEliminatedIndices([]);
+      setHintText(null);
+      setPowerUpError(null);
+        setFloatingCallout(null);
+      setRunError(null);
+      questionStartMsRef.current = Date.now();
+    } catch (err) {
+      setRunError({
+        kind: 'next',
+        message:
+          err instanceof Error ? err.message : 'ไปข้อถัดไปไม่สำเร็จ กรุณาลองอีกครั้ง',
+        status: err instanceof ArenaBossRunError ? err.status : null,
       });
-      const finalBalance = profileRef.current.coins;
-
-      if (sessionId && !isOfflineRun) {
-        submitSecureExamSession(sessionId, { elapsedSec: realElapsedSec }).catch(() => {});
-      }
-
-      void logUserGameRun({
-        gameMode: 'boss_battle',
-        title: boss.nameTh,
-        subjectFilter: boss.subject,
-        victory,
-        score: finalCorrect,
-        totalItems: Math.max(finalAnswered, finalCorrect),
-        accuracy,
-        maxCombo: maxComboRef.current,
-        starsEarned: victory ? starsEarned : 0,
-        activeSec: realElapsedSec,
-        coinsEarned: 0,
-        xpEarned: 0,
-        coinBreakdown,
-        balanceAfter: finalBalance,
-        meta: { bossId: boss.id, heartsRemaining: hearts },
-        gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
-      });
-      window.setTimeout(() => {
-        void captureAndUploadScreenSnapshot({
-          moduleKey: 'game_arena',
-          screenLabel: `สรุปผลดวลบอส: ${boss.nameTh}`,
-          activityState: 'IN_GAME',
-          triggerReason: 'game_complete',
-        });
-      }, 600);
-
-      setSummaryData({
-        mode: 'boss',
-        titleTh: boss.nameTh,
-        victory,
-        correctCount: finalCorrect,
-        totalAnswered: finalAnswered,
-        maxCombo: maxComboRef.current,
-        earnedCoins: 0,
-        earnedXp: 0,
-        coinBreakdown,
-        bossConfig: boss,
-      });
-      setPhase('SUMMARY');
-    },
-    [buildCompactProfileSnapshot, commitProfile, hearts, isOfflineRun, sessionId, triggerConfetti, userId]
-  );
+    } finally {
+      runBusyRef.current = false;
+      setAdvancingQuestion(false);
+    }
+  }, [applyArenaSummary, applyServerState, finishArenaRun]);
 
   const handleSelectChoice = useCallback(
     async (choiceIdx: number) => {
-      if (!currentQuestion || submittingAnswer || revealed) return;
+      const question = currentQuestionRef.current;
+      const runId = arenaRunIdRef.current;
+      if (!question || !runId || submittingAnswer || revealed) return;
+      if (runBusyRef.current || finishingRunRef.current || showExitConfirm) return;
       if (eliminatedIndices.includes(choiceIdx)) return;
+      const mode = arenaRunModeRef.current;
+      if (
+        mode === 'blitz' &&
+        blitzDeadlineAtRef.current !== null &&
+        Date.now() >= blitzDeadlineAtRef.current
+      ) {
+        void finishArenaRun();
+        return;
+      }
 
+      const prevDeadlineAt = blitzDeadlineAtRef.current;
+      pendingAnswerChoiceRef.current = choiceIdx;
+      runBusyRef.current = true;
       setSubmittingAnswer(true);
+      setRunError((cur) => (cur?.kind === 'answer' ? null : cur));
       try {
-        let isCorrect = false;
-        let correctIndex = 0;
-        let explanation = currentQuestion.explanation ?? '';
-
-        const qElapsedSec = Math.max(1, Math.round((Date.now() - questionStartMsRef.current) / 1000));
-        const totalElapsedSec = Math.max(1, Math.round((Date.now() - runStartMsRef.current) / 1000));
-
-        if (sessionId && !isOfflineRun) {
-          const resp = await saveSecureExamAnswer(sessionId, {
-            questionId: currentQuestion.id,
-            selectedIndex: choiceIdx,
-            timeSpentSec: qElapsedSec,
-            elapsedSec: totalElapsedSec,
-            currentIndex: qIndex,
-            reveal: true,
-          });
-          isCorrect = Boolean(resp.revealed?.isCorrect);
-          correctIndex = resp.revealed?.correctIndex ?? choiceIdx;
-          explanation = resp.revealed?.explanation ?? explanation;
-        } else {
-          correctIndex = typeof currentQuestion.correctIndex === 'number' ? currentQuestion.correctIndex : 0;
-          isCorrect = choiceIdx === correctIndex;
-        }
-
-        const nextCombo = isCorrect ? combo + 1 : 0;
-        const nextMaxCombo = Math.max(maxCombo, nextCombo);
-        const speedCrit = isCorrect && qElapsedSec <= 10;
-        const isCrit = isCorrect && (nextCombo >= 3 || speedCrit);
-        // โหมดฝึก: ไม่สะสมเหรียญ/XP ระหว่างรอบ
-
-        setCombo(nextCombo);
-        setMaxCombo(nextMaxCombo);
-        setAnsweredCount((c) => c + 1);
-        if (isCorrect) setCorrectCount((c) => c + 1);
+        const resp = await answerArenaBossRun(runId, mode, question.id, choiceIdx);
+        applyServerState(resp.state, mode);
+        pendingNextQuestionRef.current = resp.nextQuestion
+          ? adaptArenaQuestion(resp.nextQuestion)
+          : null;
+        pendingSummaryRef.current = resp.summary;
+        pendingGameOverRef.current = resp.gameOver || resp.summary !== null;
+        setRunEnded(pendingGameOverRef.current);
+        setRunError(null);
 
         commitProfile((prev) =>
-          applyArenaAnswerProgress(prev, { isCorrect, currentCombo: nextCombo, speedCrit })
+          applyArenaAnswerProgress(prev, {
+            isCorrect: resp.correct,
+            currentCombo: resp.state.combo,
+            speedCrit: resp.speedCrit,
+          })
         );
 
-        if (phase === 'BOSS_BATTLE' && activeBoss) {
-          const dmg = isCorrect
-            ? (nextCombo >= 3 ? 28 : 16) + (speedCrit ? 6 : 0)
-            : 0;
-          if (isCorrect) {
+        const isCrit = resp.correct && (resp.speedCrit || resp.state.combo >= 3);
+        if (mode === 'boss') {
+          if (resp.correct) {
             playBossHit(isCrit);
             setBossShaking(true);
             window.setTimeout(() => setBossShaking(false), 260);
             setFloatingCallout(
-              nextCombo >= 3
-                ? `ท่าไม้ตาย COMBO x${nextCombo}! -${dmg} HP`
-                : speedCrit
-                ? `ตอบไวสายฟ้า (${qElapsedSec} วิ)! คริติคอล -${dmg} HP`
-                : `โจมตีสำเร็จ! -${dmg} HP`
+              resp.state.combo >= 3
+                ? `ท่าไม้ตาย COMBO x${resp.state.combo}!${resp.damage > 0 ? ` -${resp.damage} HP` : ''}`
+                : resp.speedCrit
+                  ? `ตอบไวสายฟ้า! คริติคอล${resp.damage > 0 ? ` -${resp.damage} HP` : ''}`
+                  : `โจมตีสำเร็จ!${resp.damage > 0 ? ` -${resp.damage} HP` : ''}`
             );
-            setBossHp((hp) => Math.max(0, hp - dmg));
           } else {
             playPlayerDamageSound();
-            setFloatingCallout('บอสสวนกลับ! เสียหัวใจ 1 ดวง — อ่านเฉลยด้านล่างได้เลย');
-            setHearts((h) => Math.max(0, h - 1));
+            setFloatingCallout('บอสสวนกลับ! อ่านเฉลยด้านล่างแล้วลุยข้อต่อไปเลย');
           }
-
-          setRevealed({
-            selectedIndex: choiceIdx,
-            correctIndex,
-            isCorrect,
-            explanation,
-            damageDealt: dmg,
-            isCrit,
-          });
-        } else if (phase === 'SPEED_BLITZ') {
-          if (isCorrect) {
-            playCorrectChime(nextCombo);
-            if (nextCombo >= 3) playStreakSound(nextCombo);
-            if (nextCombo > 0 && nextCombo % 3 === 0) {
-              setBlitzTimeLeft((t) => t + 5);
-              setFloatingCallout(`COMBO x${nextCombo}! โบนัสเวลา +5 วินาที`);
-            } else {
-              setFloatingCallout('ถูก! เก่งมาก (โหมดฝึกซ้อม)');
-            }
-          } else {
-            playWrongBuzz();
-            setFloatingCallout('ยังไม่ถูก ลุยข้อต่อไปเลย!');
-          }
-
-          setRevealed({
-            selectedIndex: choiceIdx,
-            correctIndex,
-            isCorrect,
-            explanation,
-          });
-
-          // In Speed Blitz, auto-advance smoothly after a brief flash so pace stays thrilling
-          window.setTimeout(() => {
-            setRevealed(null);
-            setEliminatedIndices([]);
-            setHintRevealed(false);
-            setQIndex((idx) => {
-              if (idx + 1 >= questions.length) {
-                finishSpeedBlitz();
-                return idx;
-              }
-              return idx + 1;
-            });
-          }, isCorrect ? 420 : 950);
+        } else if (resp.correct) {
+          playCorrectChime(resp.state.combo);
+          if (resp.state.combo >= 3) playStreakSound(resp.state.combo);
+          const deadlineExtended =
+            prevDeadlineAt !== null &&
+            resp.state.deadlineAt !== null &&
+            resp.state.deadlineAt - prevDeadlineAt >= 4000;
+          setFloatingCallout(
+            deadlineExtended
+              ? `COMBO x${resp.state.combo}! เซิร์ฟเวอร์เพิ่มเวลา +5 วินาที`
+              : 'ถูก! เก่งมาก'
+          );
+        } else {
+          playWrongBuzz();
+          setFloatingCallout('ยังไม่ถูก ลุยข้อต่อไปเลย!');
         }
-      } catch {
-        setLoadError('เชื่อมต่อเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองอีกครั้ง');
+
+        setRevealed({
+          selectedIndex: choiceIdx,
+          correctIndex: resp.correctIndex,
+          isCorrect: resp.correct,
+          explanation: resp.explanationTh,
+          damageDealt: resp.damage,
+          isCrit,
+          flagged: resp.flagged,
+        });
+
+        if (mode === 'blitz') {
+          // เลื่อนข้ออัตโนมัติหลังเห็นผลแวบหนึ่ง เพื่อคงจังหวะสายฟ้า
+          clearBlitzAutoAdvance();
+          const flashMs = pendingGameOverRef.current ? 1400 : resp.correct ? 420 : 950;
+          blitzAutoAdvanceRef.current = window.setTimeout(() => {
+            blitzAutoAdvanceRef.current = null;
+            void advanceToNextQuestion();
+          }, flashMs);
+        }
+      } catch (err) {
+        // รอบยังอยู่ครบ คำตอบเดิมเก็บไว้ให้กดส่งซ้ำได้
+        setRunError({
+          kind: 'answer',
+          message:
+            err instanceof Error ? err.message : 'ส่งคำตอบไม่สำเร็จ กรุณาลองอีกครั้ง',
+          status: err instanceof ArenaBossRunError ? err.status : null,
+        });
       } finally {
+        runBusyRef.current = false;
         setSubmittingAnswer(false);
       }
     },
     [
-      activeBoss,
-      answeredCount,
-      combo,
+      advanceToNextQuestion,
+      applyServerState,
+      clearBlitzAutoAdvance,
       commitProfile,
-      currentQuestion,
       eliminatedIndices,
-      finishSpeedBlitz,
-      isOfflineRun,
-      maxCombo,
-      phase,
-      qIndex,
-      questions.length,
+      finishArenaRun,
       revealed,
-      sessionId,
+      showExitConfirm,
       submittingAnswer,
     ]
   );
 
+  const retryPendingAnswer = useCallback(() => {
+    const choice = pendingAnswerChoiceRef.current;
+    if (choice === null) return;
+    void handleSelectChoice(choice);
+  }, [handleSelectChoice]);
+
   const handleNextBossQuestion = useCallback(() => {
-    if (!activeBoss) return;
-    if (bossHp <= 0) {
-      concludeBossRun(true, activeBoss);
-      return;
-    }
-    if (hearts <= 0) {
-      concludeBossRun(false, activeBoss);
-      return;
-    }
-    if (qIndex + 1 >= questions.length) {
-      // Ran out of questions — victory if dealt >= 65% HP damage
-      concludeBossRun(bossHp <= activeBoss.maxHp * 0.35, activeBoss);
-      return;
-    }
-    setRevealed(null);
-    setEliminatedIndices([]);
-    setHintRevealed(false);
-    setFloatingCallout(null);
-    questionStartMsRef.current = Date.now();
-    setQIndex((i) => i + 1);
-  }, [activeBoss, bossHp, concludeBossRun, hearts, qIndex, questions.length]);
+    void advanceToNextQuestion();
+  }, [advanceToNextQuestion]);
 
   // Keyboard shortcuts (1-4 to pick choice, Enter for next in Boss Battle)
   useEffect(() => {
@@ -1072,7 +1298,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (!revealed && ['1', '2', '3', '4'].includes(e.key)) {
         e.preventDefault();
-        handleSelectChoice(Number(e.key) - 1);
+        void handleSelectChoice(Number(e.key) - 1);
       } else if (phase === 'BOSS_BATTLE' && revealed && e.key === 'Enter') {
         e.preventDefault();
         handleNextBossQuestion();
@@ -1082,53 +1308,118 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [phase, revealed, handleSelectChoice, handleNextBossQuestion]);
 
-  // โหมดฝึกในเครื่อง: ไอเทมช่วยใช้ฟรี ไม่หักไอเทมจริงบนเซิร์ฟเวอร์
+  /**
+  /**
+   * ไอเทมช่วยในโหมดรางวัลเซิร์ฟเวอร์: 50:50 / คำใบ้ / หัวใจ-เวลาเพิ่ม
+   * ใช้ผ่านเซิร์ฟเวอร์ทั้งหมด ชนิดละครั้งเดียวต่อรอบ หักไอเทมเมื่อสำเร็จเท่านั้น
+   */
   const handleUsePowerUp = async (key: PowerUpKey) => {
-    if (!currentQuestion || revealed) return;
+    const question = currentQuestionRef.current;
+    const runId = arenaRunIdRef.current;
+    if (!runId || runBusyRef.current || finishingRunRef.current) return;
+    if (
+      arenaRunModeRef.current === 'blitz' &&
+      blitzDeadlineAtRef.current !== null &&
+      Date.now() >= blitzDeadlineAtRef.current
+    ) {
+      return;
+    }
 
     if (key === 'fiftyFifty') {
+      if (!question || revealed || fiftyBusy || fiftyUnsupported) return;
       if (eliminatedIndices.length > 0) return;
+      setFiftyBusy(true);
       try {
-        let eliminated: number[] = [];
-        if (sessionId && !isOfflineRun) {
-          const res = await requestPracticeLifeline5050(sessionId, currentQuestion.id);
-          eliminated = res.eliminatedIndices;
-        } else {
-          const correctIdx =
-            typeof currentQuestion.correctIndex === 'number' ? currentQuestion.correctIndex : 0;
-          const wrongs = [0, 1, 2, 3].filter((i) => i !== correctIdx);
-          eliminated = wrongs.slice(0, 2);
-        }
-        setEliminatedIndices(eliminated);
-        playPowerUpSound();
-        setFloatingCallout('ใช้ 50:50 สำเร็จ! (โหมดฝึกใช้ฟรี ไม่หักไอเทมจริง)');
-      } catch {
-        showToast('ไม่สามารถใช้ 50:50 กับข้อนี้ได้');
-      }
-      return;
-    }
-
-    if (key === 'heartTimeBoost') {
-      if (phase === 'BOSS_BATTLE') {
-        if (hearts >= MAX_HEARTS) {
-          showToast('หัวใจเต็มอยู่แล้ว เก็บไว้ใช้ตอนหัวใจลดดีกว่าครับ');
+        const res = await fiftyArenaBossRun(runId, question.id);
+        if (res.eliminatedIndices.length === 0) {
+          setFiftyUnsupported(true);
+          setFloatingCallout('เซิร์ฟเวอร์ไม่รองรับ 50:50 ในรอบนี้');
           return;
         }
-        setHearts((h) => Math.min(MAX_HEARTS, h + 1));
-        setFloatingCallout('ฟื้นพลังหัวใจ +1 ดวง! (โหมดฝึกใช้ฟรี)');
-      } else if (phase === 'SPEED_BLITZ') {
-        setBlitzTimeLeft((t) => t + 15);
-        setFloatingCallout('เพิ่มเวลา +15 วินาที! (โหมดฝึกใช้ฟรี)');
+        setEliminatedIndices(res.eliminatedIndices);
+        setRunError((cur) => (cur?.kind === 'fifty' ? null : cur));
+        playPowerUpSound();
+        setFloatingCallout('ใช้ 50:50 ผ่านเซิร์ฟเวอร์สำเร็จ!');
+      } catch (err) {
+        const status = err instanceof ArenaBossRunError ? err.status : null;
+        if (status === 400) {
+          setFiftyUnsupported(true);
+          setFloatingCallout('เซิร์ฟเวอร์ไม่รองรับ 50:50 ในรอบนี้');
+          showToast('โหมดนี้ยังใช้ 50:50 ไม่ได้ในรอบนี้ เล่นต่อได้ตามปกติ');
+        } else {
+          setRunError({
+            kind: 'fifty',
+            message:
+              err instanceof Error ? err.message : 'ใช้ 50:50 ไม่สำเร็จ กรุณาลองอีกครั้ง',
+            status,
+          });
+        }
+      } finally {
+        setFiftyBusy(false);
       }
-      playPowerUpSound();
       return;
     }
 
+    // Hint radar / heart-time boost: once per run, consumed server-side
+    // only on success. A 409 (no hint on this question / no item / already
+    // used) consumes nothing — surface its Thai reason in the banner and
+    // keep the button usable, unless it was already used this run.
+    // runBusyRef blocks answering/finishing while the call is in flight
+    // (important in blitz, where the deadline may pass mid-call).
     if (key === 'hintRadar') {
-      if (hintRevealed) return;
-      setHintRevealed(true);
+      if (!question || revealed || hintUsed || powerUpBusy) return;
+      setPowerUpBusy('hint');
+      setPowerUpError(null);
+      runBusyRef.current = true;
+      try {
+        const res = await hintArenaBossRun(runId, question.id);
+        setHintUsed(true);
+        setHintText(res.hint);
+        playPowerUpSound();
+        setFloatingCallout('เรดาร์คำใบ้ทำงานแล้ว! อ่านคำใบ้ด้านล่างได้เลย');
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'ใช้เรดาร์คำใบ้ไม่สำเร็จ กรุณาลองอีกครั้ง';
+        if (err instanceof ArenaBossRunError && err.status === 409 && message.includes('ไปแล้ว')) {
+          setHintUsed(true);
+        }
+        setPowerUpError(message);
+      } finally {
+        runBusyRef.current = false;
+        setPowerUpBusy(null);
+      }
+      return;
+    }
+
+    // heartTimeBoost: boss hearts +1 (no cap), blitz deadline +15s.
+    // Hearts/deadline always come from the server state in the response.
+    // In blitz the revealed verdict auto-advances on a timer; starting a
+    // boost then could swallow that advance, so wait for the next question.
+    if (heartUsed || powerUpBusy || runEnded) return;
+    if (arenaRunModeRef.current === 'blitz' && revealed) return;
+    setPowerUpBusy('heart');
+    setPowerUpError(null);
+    runBusyRef.current = true;
+    try {
+      const res = await heartBoostArenaBossRun(runId);
+      applyServerState(res.state, arenaRunModeRef.current);
+      setHeartUsed(true);
       playPowerUpSound();
-      setFloatingCallout('เปิดเรดาร์คำใบ้เรียบร้อย! (โหมดฝึกใช้ฟรี)');
+      setFloatingCallout(
+        arenaRunModeRef.current === 'blitz'
+          ? 'เพิ่มเวลา +15 วินาทีแล้ว! ลุยต่อเลย'
+          : `ฟื้นหัวใจ +1 แล้ว! ตอนนี้มีหัวใจ ${res.state.hearts ?? heartsRef.current} ดวง`
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'ใช้ไอเทมหัวใจ/เวลาเพิ่มไม่สำเร็จ กรุณาลองอีกครั้ง';
+      if (err instanceof ArenaBossRunError && err.status === 409 && message.includes('ไปแล้ว')) {
+        setHeartUsed(true);
+      }
+      setPowerUpError(message);
+    } finally {
+      runBusyRef.current = false;
+      setPowerUpBusy(null);
     }
   };
 
@@ -1177,7 +1468,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     void runEconomyAction(
       `arenaPowerup-${key}`,
       () => purchaseEconomyItem(userId, 'arenaPowerup', key),
-      `ซื้อ ${label} +1 ชิ้นเรียบร้อย! (โหมดฝึกใช้ฟรีไม่หักไอเทมจริง)`
+      `ซื้อ ${label} +1 ชิ้นเรียบร้อย! ใช้ในโหมดเซิร์ฟเวอร์จะหักไอเทมจริง`
     ).then((ok) => {
       if (ok) playCoinCollect();
     });
@@ -1262,7 +1553,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     })();
   };
 
-  // หอคอยเป็นโหมดฝึก: ไอเทมใช้ฟรี ไม่หักไอเทมจริงบนเซิร์ฟเวอร์
+  // หอคอยตัดสินบนเซิร์ฟเวอร์: ไอเทมหักจากคลังเซิร์ฟเวอร์ตอนใช้สำเร็จเท่านั้น
+  // (callback นี้เหลือไว้เพื่อ compatibility ของ props ไม่หักไอเทมฝั่ง client)
   const handleConsumePowerUpForTower = useCallback((_key: PowerUpKey): boolean => true, []);
 
 
@@ -1278,8 +1570,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (summary.cashedOut || summary.floorsCleared >= 5) {
         triggerConfetti();
       }
-      // โหมดฝึกในเครื่อง: ไม่ให้เหรียญ/XP (summary.coinsEarned/xpEarned เป็นค่าแสดงผลเก่า)
-      const coinBreakdown: CoinBreakdownItem[] = [];
+      // หอคอยตัดสินบนเซิร์ฟเวอร์: coinsEarned/xpEarned คือยอดที่เซิร์ฟเวอร์ให้จริงหลังเพดาน
+      const coinBreakdown: CoinBreakdownItem[] =
+        summary.coinsEarned > 0
+          ? [{ label: summary.rewardNoteTh ?? 'รางวัลหอคอยจากเซิร์ฟเวอร์', coins: summary.coinsEarned }]
+          : [];
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
@@ -1308,11 +1603,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         maxCombo: summary.maxCombo,
         floorsCleared: summary.floorsCleared,
         activeSec,
-        coinsEarned: 0,
-        xpEarned: 0,
+        coinsEarned: summary.coinsEarned,
+        xpEarned: summary.xpEarned,
         coinBreakdown,
         balanceAfter: finalBalance,
-        meta: { cashedOut: summary.cashedOut },
+        meta: { cashedOut: summary.cashedOut, rewardNoteTh: summary.rewardNoteTh },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
       });
       window.setTimeout(() => {
@@ -1332,8 +1627,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (res.pairsMatched >= 6) {
         triggerConfetti();
       }
-      // โหมดฝึกในเครื่อง: ไม่ให้เหรียญ/XP
-      const coinBreakdown: CoinBreakdownItem[] = [];
+      // จับคู่ตัดสินบนเซิร์ฟเวอร์: coinsEarned/xpEarned คือยอดที่เซิร์ฟเวอร์ให้จริงหลังเพดาน
+      const coinBreakdown: CoinBreakdownItem[] =
+        res.coinsEarned > 0
+          ? [{ label: res.rewardNoteTh ?? 'รางวัลจับคู่สายฟ้าจากเซิร์ฟเวอร์', coins: res.coinsEarned }]
+          : [];
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
@@ -1360,11 +1658,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         accuracy: res.pairsMatched > 0 ? 100 : 0,
         maxCombo: res.maxCombo,
         activeSec,
-        coinsEarned: 0,
-        xpEarned: 0,
+        coinsEarned: res.coinsEarned,
+        xpEarned: res.xpEarned,
         coinBreakdown,
         balanceAfter: finalBalance,
-        meta: { wavesCleared: res.wavesCleared },
+        meta: { wavesCleared: res.wavesCleared, rewardNoteTh: res.rewardNoteTh },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
       });
       window.setTimeout(() => {
@@ -1384,8 +1682,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (res.defusedCount >= 8) {
         triggerConfetti();
       }
-      // โหมดฝึกในเครื่อง: ไม่ให้เหรียญ/XP
-      const coinBreakdown: CoinBreakdownItem[] = [];
+      // กู้ระเบิดตัดสินบนเซิร์ฟเวอร์: เหรียญ/XP คือยอดที่เซิร์ฟเวอร์ให้จริงหลังเพดานรางวัล
+      // (activity ledger ฝั่งเซิร์ฟเวอร์ไม่เชื่อยอดจาก client อยู่แล้ว บันทึกไว้เพื่อแสดงประวัติ)
+      const coinBreakdown: CoinBreakdownItem[] = res.coinBreakdown;
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
@@ -1399,7 +1698,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         updatedProfileSnap = next;
         return next;
       });
-      const finalBalance = profileRef.current.coins;
+      const finalBalance = res.walletCoins ?? profileRef.current.coins;
       const bombAccuracy =
         res.totalAttempted > 0 ? Math.round((res.defusedCount / res.totalAttempted) * 100) : 0;
 
@@ -1413,11 +1712,19 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         accuracy: bombAccuracy,
         maxCombo: res.maxCombo,
         activeSec: res.activeSec,
-        coinsEarned: 0,
-        xpEarned: 0,
+        coinsEarned: res.coinsEarned,
+        xpEarned: res.xpEarned,
         coinBreakdown,
         balanceAfter: finalBalance,
-        meta: { wavesCleared: res.wavesCleared },
+        meta: {
+          wavesCleared: res.wavesCleared,
+          speedDefuses: res.speedDefuses,
+          bombRunId: res.runId ?? null,
+          rewardEligible: res.eligible ?? null,
+          rewardNoteTh: res.rewardNoteTh ?? null,
+          coinsRequested: res.coinsRequested ?? null,
+          xpRequested: res.xpRequested ?? null,
+        },
         gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
       });
       window.setTimeout(() => {
@@ -1453,9 +1760,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           subjectFilter={towerSubject}
           bestTowerFloor={profile.bestTowerFloor}
           powerUps={{
-            fiftyFifty: Math.max(1, profile.powerUps.fiftyFifty),
-            heartTimeBoost: Math.max(1, profile.powerUps.heartTimeBoost),
-            hintRadar: Math.max(1, profile.powerUps.hintRadar),
+            fiftyFifty: profile.powerUps.fiftyFifty,
+            heartTimeBoost: profile.powerUps.heartTimeBoost,
+            hintRadar: profile.powerUps.hintRadar,
           }}
           onConsumePowerUp={handleConsumePowerUpForTower}
           onAnswerProgress={handleTowerAnswerProgress}
@@ -1526,8 +1833,13 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   /* ==================== ACTIVE GAME STAGE (BOSS BATTLE / SPEED BLITZ) ==================== */
   if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
     const isBoss = phase === 'BOSS_BATTLE' && activeBoss !== null;
-    const hpPct = isBoss ? Math.max(0, Math.round((bossHp / activeBoss.maxHp) * 100)) : 0;
-    const subjMeta = currentQuestion ? SUBJECT_MAP[currentQuestion.subject] : null;
+    const hpPct = Math.max(0, Math.round((bossHp / Math.max(1, bossMaxHp)) * 100));
+    const subjMeta =
+      currentQuestion?.subject ? SUBJECT_MAP[currentQuestion.subject] : null;
+    const exitEligible = isBoss ? answeredCount >= 5 : correctCount >= 3;
+    const runBusyUi =
+      submittingAnswer || advancingQuestion || finishingRun || fiftyBusy || Boolean(powerUpBusy);
+    const blitzExpired = phase === 'SPEED_BLITZ' && blitzTimeLeft <= 0;
 
     return (
       <div className="mx-auto max-w-4xl space-y-5">
@@ -1538,23 +1850,23 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <button
               type="button"
-              onClick={() => {
-                stopBlitzTimer();
-                setPhase('HUB');
-              }}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-700 whitespace-nowrap shrink-0"
+              disabled={runBusyUi}
+              onClick={() => setShowExitConfirm(true)}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              กลับลานเกม
+              ออกจากรอบ
             </button>
 
             <div className="flex flex-wrap items-center gap-4 text-xs font-medium text-slate-300 tabular-nums">
               <span>
-                ข้อ {Math.min(qIndex + 1, questions.length)}/{questions.length}
+                ตอบแล้ว {answeredCount} ข้อ · ถูก {correctCount} ข้อ
               </span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 font-bold text-amber-300">
-                โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP
+                <Coins className="h-3.5 w-3.5" />
+                รางวัลเซิร์ฟเวอร์ สูงสุด {rewardRules.maxCoinsPerRun} เหรียญ/
+                {rewardRules.maxXpPerRun} XP ต่อรอบ
               </span>
               {combo >= 2 && (
                 <>
@@ -1581,7 +1893,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                     <div className="mb-1 flex items-center justify-between text-xs font-semibold tabular-nums">
                       <span className="text-rose-300">HP บอส</span>
                       <span className="text-white">
-                        {bossHp} / {activeBoss.maxHp}
+                        {bossHp} / {bossMaxHp}
                       </span>
                     </div>
                     <div className="h-3 w-full overflow-hidden rounded-full bg-slate-800">
@@ -1599,7 +1911,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   <p className="text-sm font-bold text-amber-300">{floatingCallout}</p>
                 ) : (
                   <p className="text-xs text-slate-400">
-                    ตอบถูกต่อเนื่อง x3 ปล่อยท่าไม้ตายตีแรง 28 HP
+                    ตอบถูกต่อเนื่อง x3 ปล่อยท่าไม้ตายตีแรงขึ้น เซิร์ฟเวอร์ตัดสินดาเมจและหัวใจ
                   </p>
                 )}
               </div>
@@ -1607,8 +1919,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               <div className="flex items-center justify-between gap-3 sm:justify-end">
                 <div className="text-right">
                   <div className="text-xs text-slate-400">พลังชีวิตผู้กล้า</div>
-                  <div className="mt-1 flex items-center gap-1" aria-label={`หัวใจคงเหลือ ${hearts} จาก ${MAX_HEARTS}`}>
-                    {Array.from({ length: MAX_HEARTS }).map((_, idx) => (
+                  <div className="mt-1 flex items-center gap-1" aria-label={`หัวใจคงเหลือ ${hearts} จาก ${Math.max(MAX_HEARTS, hearts)}`}>
+                    {Array.from({ length: Math.max(MAX_HEARTS, hearts) }).map((_, idx) => (
                       <Heart
                         key={idx}
                         className={`h-5 w-5 transition-transform duration-200 ${
@@ -1620,7 +1932,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                     ))}
                   </div>
                   <div className="mt-0.5 text-[11px] font-semibold text-slate-300 tabular-nums">
-                    {hearts}/{MAX_HEARTS} หัวใจ
+                    {hearts}/{Math.max(MAX_HEARTS, hearts)} หัวใจ
                   </div>
                 </div>
                 <PetPortrait
@@ -1665,7 +1977,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           )}
 
           {floatingCallout && (
-            <div className="mt-3 border-t border-slate-800 pt-2.5 text-center text-xs font-semibold text-amber-300 sm:hidden">
+            <div
+              className={`mt-3 border-t border-slate-800 pt-2.5 text-center text-xs font-semibold text-amber-300 ${
+                isBoss ? 'sm:hidden' : ''
+              }`}
+            >
               {floatingCallout}
             </div>
           )}
@@ -1676,57 +1992,105 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           <div className="text-xs font-medium text-slate-600">
             {petReactionLine}
             <span className="mt-0.5 block text-[11px] font-semibold text-sky-700">
-              โหมดฝึกใช้ฟรีไม่หักไอเทมจริง
+              ไอเทมทุกชนิดใช้ผ่านเซิร์ฟเวอร์ ชนิดละครั้งเดียวต่อรอบ หักไอเทมเมื่อใช้สำเร็จเท่านั้น
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={Boolean(revealed) || eliminatedIndices.length > 0}
-              onClick={() => handleUsePowerUp('fiftyFifty')}
+              disabled={
+                Boolean(revealed) ||
+                eliminatedIndices.length > 0 ||
+                fiftyUnsupported ||
+                runBusyUi ||
+                blitzExpired
+              }
+              onClick={() => void handleUsePowerUp('fiftyFifty')}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 transition-colors hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
             >
               <Divide className="h-3.5 w-3.5" />
-              50:50 (ฝึกฟรี)
+              {fiftyBusy
+                ? 'กำลังใช้ 50:50…'
+                : fiftyUnsupported
+                  ? '50:50 (รอบนี้ใช้ไม่ได้)'
+                  : '50:50'}
             </button>
             <button
               type="button"
-              disabled={Boolean(revealed)}
-              onClick={() => handleUsePowerUp('heartTimeBoost')}
+              disabled={
+                runBusyUi ||
+                heartUsed ||
+                runEnded ||
+                blitzExpired ||
+                (phase === 'SPEED_BLITZ' && Boolean(revealed))
+              }
+              onClick={() => void handleUsePowerUp('heartTimeBoost')}
+              title={
+                heartUsed
+                  ? 'ใช้ไอเทมหัวใจ/เวลาเพิ่มในรอบนี้ไปแล้ว'
+                  : isBoss
+                    ? 'ฟื้นหัวใจ +1 (ใช้ได้ครั้งเดียวต่อรอบ)'
+                    : 'เพิ่มเวลา +15 วินาที (ใช้ได้ครั้งเดียวต่อรอบ)'
+              }
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
             >
               {isBoss ? <Heart className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
-              {isBoss ? 'หัวใจ +1' : 'เวลา +15 วิ'} (ฝึกฟรี)
+              {powerUpBusy === 'heart'
+                ? isBoss
+                  ? 'กำลังฟื้นหัวใจ…'
+                  : 'กำลังเพิ่มเวลา…'
+                : heartUsed
+                  ? `${isBoss ? 'หัวใจ +1' : 'เวลา +15 วิ'} (ใช้แล้ว · เหลือ ${Math.max(0, powerUpBaseCounts.heartTimeBoost - 1)})`
+                  : `${isBoss ? 'หัวใจ +1' : 'เวลา +15 วิ'} (${powerUpBaseCounts.heartTimeBoost})`}
             </button>
             <button
               type="button"
-              disabled={Boolean(revealed) || hintRevealed}
-              onClick={() => handleUsePowerUp('hintRadar')}
+              disabled={runBusyUi || Boolean(revealed) || hintUsed || blitzExpired}
+              onClick={() => void handleUsePowerUp('hintRadar')}
+              title={hintUsed ? 'ใช้เรดาร์คำใบ้ในรอบนี้ไปแล้ว' : 'เปิดคำใบ้ของข้อนี้ (ใช้ได้ครั้งเดียวต่อรอบ)'}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
             >
               <Lightbulb className="h-3.5 w-3.5" />
-              คำใบ้ (ฝึกฟรี)
+              {powerUpBusy === 'hint'
+                ? 'กำลังเปิดคำใบ้…'
+                : hintUsed
+                  ? `คำใบ้ (ใช้แล้ว · เหลือ ${Math.max(0, powerUpBaseCounts.hintRadar - 1)})`
+                  : `คำใบ้ (${powerUpBaseCounts.hintRadar})`}
             </button>
           </div>
         </div>
+
+        {powerUpError && (
+          <div
+            role="alert"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800"
+          >
+            {powerUpError}
+          </div>
+        )}
+
+        {hintText && (
+          <div
+            role="status"
+            className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm leading-relaxed text-amber-900"
+          >
+            <Lightbulb className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <span>
+              <span className="font-bold">คำใบ้: </span>
+              {hintText}
+            </span>
+          </div>
+        )}
 
         {/* Question Card */}
         {currentQuestion && (
           <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
               <span className="font-semibold text-slate-800">
-                {subjMeta?.nameTh ?? currentQuestion.subject}
+                {currentQuestion.subjectLabel || subjMeta?.nameTh || 'คำถามจากคลังข้อสอบหลัก'}
               </span>
               <span aria-hidden="true">·</span>
-              <span>{currentQuestion.topic}</span>
-              {currentQuestion.gradeLevel && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>ระดับ {GRADE_LEVEL_LABELS[currentQuestion.gradeLevel]}</span>
-                </>
-              )}
-              <span aria-hidden="true">·</span>
-              <span className="font-mono">{currentQuestion.code}</span>
+              <span>เซิร์ฟเวอร์สุ่มข้อถัดไปให้ทีละข้อ ไม่ซ้ำจนกว่าจะครบคลัง</span>
             </div>
 
             <div className="mt-3 whitespace-pre-line text-base font-semibold leading-relaxed text-slate-900 sm:text-lg">
@@ -1737,15 +2101,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               <div className="mt-4">
                 <QuestionIllustration
                   type={currentQuestion.illustration_type}
-                  data={currentQuestion.illustration_data}
+                  data={currentQuestion.illustration_data ?? undefined}
                   compact
                 />
-              </div>
-            )}
-
-            {hintRevealed && currentQuestion.hint && (
-              <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-950">
-                <span className="font-bold">คำใบ้เรดาร์:</span> {currentQuestion.hint}
               </div>
             )}
 
@@ -1773,12 +2131,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   <button
                     key={idx}
                     type="button"
-                    disabled={submittingAnswer || Boolean(revealed) || isEliminated}
-                    onClick={() => handleSelectChoice(idx)}
+                    disabled={
+                      runBusyUi || Boolean(revealed) || isEliminated || blitzExpired
+                    }
+                    onClick={() => void handleSelectChoice(idx)}
                     className={`flex min-h-[56px] items-start gap-3 rounded-xl border-2 px-4 py-3 text-left text-sm font-medium transition-all duration-150 ${btnStyle}`}
                   >
                     <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-current/20 bg-white/80 font-mono text-xs font-bold">
-                      {CHOICE_LABELS[idx]}
+                      {CHOICE_LABELS[idx] ?? idx + 1}
                     </span>
                     <span className="leading-snug">{choiceText}</span>
                   </button>
@@ -1786,9 +2146,100 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               })}
             </div>
 
-            {loadError && (
-              <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                {loadError}
+            {runError && (
+              <div
+                role="alert"
+                className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800"
+              >
+                <p className="font-semibold">{runError.message}</p>
+                <p className="mt-0.5 text-rose-700">
+                  รอบของคุณยังอยู่ครบ ไม่ต้องเริ่มใหม่
+                </p>
+                <div className="mt-2.5 flex flex-wrap gap-2">
+                  {runError.kind === 'answer' && runError.status !== 404 && (
+                    <button
+                      type="button"
+                      disabled={runBusyUi}
+                      onClick={retryPendingAnswer}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 font-bold text-white transition-colors hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      ลองส่งคำตอบเดิมอีกครั้ง
+                    </button>
+                  )}
+                  {runError.kind === 'next' && runError.status !== 404 && (
+                    <button
+                      type="button"
+                      disabled={runBusyUi}
+                      onClick={handleNextBossQuestion}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 font-bold text-white transition-colors hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      ลองไปข้อถัดไปอีกครั้ง
+                    </button>
+                  )}
+                  {runError.kind === 'fifty' && (
+                    <button
+                      type="button"
+                      disabled={runBusyUi}
+                      onClick={() => void handleUsePowerUp('fiftyFifty')}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-rose-700 px-3 py-1.5 font-bold text-white transition-colors hover:bg-rose-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      ลองใช้ 50:50 อีกครั้ง
+                    </button>
+                  )}
+                  {runError.status === 404 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearArenaRunLocal();
+                        setPhase('HUB');
+                      }}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 font-bold text-white transition-colors hover:bg-slate-800"
+                    >
+                      กลับลานเกม
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={runBusyUi}
+                      onClick={() => void finishArenaRun()}
+                      className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 font-bold text-rose-800 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {finishingRun ? 'กำลังจบรอบ…' : 'จบรอบและซิงก์สรุปผลจากเซิร์ฟเวอร์'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Speed Blitz instant verdict strip */}
+            {phase === 'SPEED_BLITZ' && revealed && (
+              <div
+                className={`mt-4 rounded-xl border px-4 py-3 text-sm font-bold ${
+                  revealed.isCorrect
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-rose-200 bg-rose-50 text-rose-800'
+                }`}
+              >
+                {revealed.isCorrect
+                  ? 'ตอบถูกต้อง!'
+                  : `ยังไม่ถูก (คำตอบที่ถูกคือข้อ ${CHOICE_LABELS[revealed.correctIndex] ?? revealed.correctIndex + 1})`}
+                <span className="ml-2 text-xs font-semibold opacity-80">
+                  {runEnded
+                    ? 'กำลังสรุปผลจากเซิร์ฟเวอร์…'
+                    : advancingQuestion
+                      ? 'กำลังโหลดข้อถัดไป…'
+                      : 'กำลังไปข้อต่อไป…'}
+                </span>
+                {revealed.flagged && (
+                  <p className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-amber-800">
+                    <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    เซิร์ฟเวอร์ทำเครื่องหมายคำตอบนี้ว่าตอบเร็วผิดปกติ
+                    ผลและรางวัลเป็นไปตามการตัดสินของเซิร์ฟเวอร์
+                  </p>
+                )}
               </div>
             )}
 
@@ -1811,20 +2262,32 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                     <p className="text-xs text-slate-500">
                       ดูเฉลยแบบทีละสเต็ป / ละเอียด / แบบเด็ก ป.1 พร้อมแปลภาษาไทยได้ทันที
                     </p>
+                    {revealed.flagged && (
+                      <p className="mt-1.5 flex items-start gap-1.5 text-xs font-semibold text-amber-700">
+                        <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        เซิร์ฟเวอร์ทำเครื่องหมายคำตอบนี้ว่าตอบเร็วผิดปกติ
+                        ผลและรางวัลเป็นไปตามการตัดสินของเซิร์ฟเวอร์
+                      </p>
+                    )}
                   </div>
 
                   <button
                     type="button"
+                    disabled={advancingQuestion || finishingRun}
                     onClick={handleNextBossQuestion}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
-                    {bossHp <= 0
-                      ? 'สรุปผลพิชิตบอส'
-                      : hearts <= 0
-                      ? 'สรุปผลการต่อสู้'
-                      : qIndex + 1 >= questions.length
-                      ? 'ดูผลสรุปรอบนี้'
-                      : 'ลุยข้อถัดไป'}
+                    {advancingQuestion
+                      ? 'กำลังโหลดข้อถัดไป…'
+                      : finishingRun
+                        ? 'กำลังสรุปผล…'
+                        : runError?.kind === 'next'
+                          ? 'ลองไปข้อถัดไปอีกครั้ง'
+                          : bossHp <= 0
+                            ? 'สรุปผลพิชิตบอส'
+                            : hearts <= 0 || runEnded
+                              ? 'สรุปผลการต่อสู้'
+                              : 'ลุยข้อถัดไป'}
                     <ChevronRight className="h-4 w-4" />
                   </button>
                 </div>
@@ -1833,10 +2296,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   <ExplanationModeBox
                     explanation={revealed.explanation}
                     question={currentQuestion.question}
-                    subject={currentQuestion.subject}
-                    topic={currentQuestion.topic}
-                    subtopic={currentQuestion.subtopic}
-                    hint={currentQuestion.hint}
+                    subject={currentQuestion.subject ?? undefined}
                     choices={currentQuestion.choices}
                     correctIndex={revealed.correctIndex}
                     questionKey={`arena-${currentQuestion.id}`}
@@ -1845,6 +2305,105 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 )}
               </div>
             )}
+          </div>
+        )}
+
+        {!currentQuestion && (
+          <div
+            role="alert"
+            className="rounded-2xl border border-rose-200 bg-rose-50 px-5 py-4 text-sm text-rose-800"
+          >
+            <p className="font-bold">ไม่พบคำถามของรอบนี้</p>
+            <p className="mt-1 text-xs">
+              {runError?.message ??
+                'กดจบรอบเพื่อซิงก์สรุปผลจากเซิร์ฟเวอร์ หรือทิ้งรอบแล้วกลับลานเกม'}
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={finishingRun}
+                onClick={() => void finishArenaRun()}
+                className="inline-flex min-h-[40px] items-center rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {finishingRun ? 'กำลังจบรอบ…' : 'จบรอบและซิงก์สรุปผล'}
+              </button>
+              <button
+                type="button"
+                disabled={finishingRun}
+                onClick={() => void abandonArenaRunAndExit()}
+                className="inline-flex min-h-[40px] items-center rounded-lg border border-rose-300 bg-white px-4 py-2 text-xs font-bold text-rose-800 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                ทิ้งรอบ กลับลานเกม
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Exit mid-run: finish for rewards vs abandon */}
+        {showExitConfirm && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 px-4">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="ออกจากรอบเกม"
+              className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+            >
+              <h3 className="text-base font-bold text-slate-900">
+                {runEnded ? 'รอบนี้จบแล้ว' : 'ออกจากรอบนี้ไหม?'}
+              </h3>
+              <p className="mt-2 text-sm leading-relaxed text-slate-600">
+                {runEnded
+                  ? 'เซิร์ฟเวอร์ตัดสินผลรอบนี้เรียบร้อยแล้ว กดดูสรุปผลและรางวัลได้เลย'
+                  : exitEligible
+                    ? isBoss
+                      ? `ตอบไปแล้ว ${answeredCount} ข้อ ครบเกณฑ์ขั้นต่ำแล้ว จบรอบตอนนี้เพื่อรับเหรียญ/XP ตามผลจากเซิร์ฟเวอร์ หรือทิ้งรอบโดยไม่รับรางวัลก็ได้`
+                      : `ตอบถูกแล้ว ${correctCount} ข้อ ครบเกณฑ์ขั้นต่ำแล้ว จบรอบตอนนี้เพื่อรับเหรียญ/XP ตามผลจากเซิร์ฟเวอร์ หรือทิ้งรอบโดยไม่รับรางวัลก็ได้`
+                    : isBoss
+                      ? `ตอบไปแล้ว ${answeredCount} ข้อ ยังไม่ครบเกณฑ์ขั้นต่ำ 5 ข้อสำหรับจบรอบรับรางวัล ถ้าออกตอนนี้รอบจะถูกทิ้งและไม่ได้เหรียญ/XP`
+                      : `ตอบถูกแล้ว ${correctCount} ข้อ ยังไม่ครบเกณฑ์ขั้นต่ำ 3 ข้อสำหรับจบรอบรับรางวัล ถ้าออกตอนนี้รอบจะถูกทิ้งและไม่ได้เหรียญ/XP`}
+              </p>
+              {runError &&
+                (runError.kind === 'finish' || runError.kind === 'abandon') && (
+                  <p role="alert" className="mt-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
+                    {runError.message} รอบยังอยู่ครบ ลองอีกครั้งได้
+                  </p>
+                )}
+              <div className="mt-5 flex flex-col gap-2">
+                {(exitEligible || runEnded) && (
+                  <button
+                    type="button"
+                    disabled={runBusyUi}
+                    onClick={() => void finishArenaRun()}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <Coins className="h-4 w-4 text-amber-300" />
+                    {finishingRun
+                      ? 'กำลังจบรอบ…'
+                      : runEnded
+                        ? 'ดูสรุปผลและรางวัล'
+                        : 'จบรอบและรับรางวัลตามผล'}
+                  </button>
+                )}
+                {!runEnded && (
+                  <button
+                    type="button"
+                    disabled={runBusyUi}
+                    onClick={() => void abandonArenaRunAndExit()}
+                    className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-rose-300 bg-white px-4 py-2.5 text-sm font-bold text-rose-800 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {finishingRun ? 'กำลังออกจากรอบ…' : 'ทิ้งรอบ ไม่รับรางวัล'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={finishingRun}
+                  onClick={() => setShowExitConfirm(false)}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold text-slate-800 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {runEnded ? 'ปิด' : 'เล่นต่อ'}
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -1911,21 +2470,47 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">รางวัลรอบนี้</div>
-              <div className="mt-1 text-sm font-bold text-amber-700">
-                โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP
+              <div className="text-xs text-slate-500">รางวัลที่ได้รับจริง</div>
+              <div className="mt-1 font-mono text-base font-bold text-amber-700 tabular-nums">
+                +{summaryData.earnedCoins} เหรียญ · +{summaryData.earnedXp} XP
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500">
-                เหรียญ/XP รับจากแมตช์เซิร์ฟเวอร์ ภารกิจรายวัน และหีบสมบัติ
+                เซิร์ฟเวอร์ตัดสินและเข้ากระเป๋าแล้ว
+                {typeof summaryData.durationSec === 'number' &&
+                summaryData.durationSec > 0
+                  ? ` · ใช้เวลา ${Math.round(summaryData.durationSec)} วินาที`
+                  : ''}
               </div>
             </div>
           </div>
 
+          {(summaryData.rewardNoteTh ||
+            (typeof summaryData.coinsRequested === 'number' &&
+              summaryData.coinsRequested > summaryData.earnedCoins) ||
+            (typeof summaryData.xpRequested === 'number' &&
+              summaryData.xpRequested > summaryData.earnedXp)) && (
+            <div className="mt-4 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-left text-xs leading-relaxed text-sky-900">
+              {summaryData.rewardNoteTh && <p className="font-semibold">{summaryData.rewardNoteTh}</p>}
+              {typeof summaryData.coinsRequested === 'number' &&
+                typeof summaryData.xpRequested === 'number' &&
+                (summaryData.coinsRequested > summaryData.earnedCoins ||
+                  summaryData.xpRequested > summaryData.earnedXp) && (
+                  <p className="mt-0.5 tabular-nums">
+                    ผลรอบนี้คำนวณได้ {summaryData.coinsRequested} เหรียญ/
+                    {summaryData.xpRequested} XP แต่ได้รับจริง {summaryData.earnedCoins}{' '}
+                    เหรียญ/{summaryData.earnedXp} XP ตามเพดานรางวัลของเซิร์ฟเวอร์
+                  </p>
+                )}
+            </div>
+          )}
+
           {summaryData.coinBreakdown && summaryData.coinBreakdown.length > 0 && (
             <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4 text-left">
               <div className="flex items-center justify-between text-xs font-bold text-amber-900">
-                <span>ใบเสร็จเหรียญรอบนี้ (บันทึกเข้าบัญชีเหรียญแล้ว)</span>
-                <span className="font-mono tabular-nums">โหมดฝึกซ้อม</span>
+                <span>ใบเสร็จเหรียญรอบนี้ (เซิร์ฟเวอร์เข้ากระเป๋าแล้ว)</span>
+                <span className="font-mono tabular-nums">
+                  +{summaryData.earnedCoins} เหรียญ · +{summaryData.earnedXp} XP
+                </span>
               </div>
               <div className="mt-2 space-y-1 text-xs text-slate-700">
                 {summaryData.coinBreakdown.map((item, idx) => (
@@ -1940,20 +2525,30 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             </div>
           )}
 
+          {loadError && (
+            <div
+              role="alert"
+              className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-left text-xs font-semibold text-rose-800"
+            >
+              {loadError} — กดเล่นอีกครั้งเพื่อลองเริ่มรอบใหม่
+            </div>
+          )}
+
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
+              disabled={loadingRun}
               onClick={() => {
                 if (summaryData.mode === 'boss' && summaryData.bossConfig) {
-                  startBossBattle(summaryData.bossConfig);
+                  void startBossBattle(summaryData.bossConfig);
                 } else {
-                  startSpeedBlitz(summaryData.blitzSubject ?? 'onet');
+                  void startSpeedBlitz(summaryData.blitzSubject ?? 'onet');
                 }
               }}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <RotateCcw className="h-4 w-4" />
-              เล่นอีกครั้ง
+              {loadingRun ? 'กำลังเริ่มรอบใหม่…' : 'เล่นอีกครั้ง'}
             </button>
             <button
               type="button"
@@ -1995,7 +2590,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
       {loadError && (
         <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm font-medium text-rose-800">
-          {loadError} — กดเริ่มโหมดนั้นอีกครั้งเพื่อลองโหลดจากคลังข้อสอบหลักใหม่
+          {loadError} — กดเริ่มโหมดนั้นอีกครั้งเพื่อลองใหม่
         </div>
       )}
       {economyOffline && (
@@ -2251,7 +2846,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                     <span aria-hidden="true">·</span>
                     <span>{boss.questionCount} ข้อ</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-semibold text-amber-700">โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP</span>
+                    <span className="font-semibold text-amber-700">
+                      รางวัลเซิร์ฟเวอร์ สูงสุด 50 เหรียญ/75 XP ต่อรอบ
+                    </span>
                     {defeats > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -2264,7 +2861,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 <button
                   type="button"
                   disabled={loadingRun}
-                  onClick={() => startBossBattle(boss)}
+                  onClick={() => void startBossBattle(boss)}
                   className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
                 >
                   <Swords className="h-4 w-4" />
@@ -2299,7 +2896,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
                 ไต่ชั้นหอคอยไปเรื่อยๆ ด้วยหัวใจ 3 ดวง ทุกชั้นที่ 5 คือด่านมินิบอส!
-                โหมดฝึกซ้อม ไม่ได้เหรียญ/XP และไอเทมช่วยใช้ฟรีไม่หักไอเทมจริง
+                รางวัลเซิร์ฟเวอร์สูงสุด 60 เหรียญ/90 XP ต่อรอบ (เพดานหอคอยวันละ 180 เหรียญ อยู่ในเพดานรวม 600 เหรียญ/วัน) ไอเทมช่วยหักจากคลังจริง
               </p>
             </div>
           </div>
@@ -2372,7 +2969,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             </h2>
             <p className="mt-1.5 text-sm text-slate-600">
               แตะจับคู่การ์ดโจทย์กับคำตอบให้ไวที่สุด เคลียร์ครบ 6 คู่รับเวลาเพิ่มทันที +8 วินาที
-              พร้อมสะสมคอมโบและสถิติ (โหมดฝึกซ้อม ไม่ได้เหรียญ/XP) สถิติสูงสุดตอนนี้:{' '}
+              พร้อมสะสมคอมโบและสถิติ รางวัลเซิร์ฟเวอร์สูงสุด 40 เหรียญ/60 XP ต่อรอบ (เพดานโหมดนี้วันละ 120 เหรียญ) สถิติสูงสุดตอนนี้:{' '}
               <span className="font-mono font-bold text-indigo-700 tabular-nums">
                 {profile.bestMatchScore} คะแนน
               </span>
@@ -2436,8 +3033,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               Speed Blitz 60 วินาที — ตอบไวรับเวลาเพิ่ม
             </h2>
             <p className="mt-1.5 text-sm text-slate-600">
-              แข่งกับเวลา 60 วินาที ตอบถูกติดกันครบทุก 3 ข้อ (Combo x3, x6, x9) รับโบนัสเวลาเพิ่มทันที +5 วินาที
-              โหมดฝึกซ้อม ไม่ได้เหรียญ/XP สถิติสูงสุดของคุณตอนนี้คือ{' '}
+              แข่งกับเวลาเซิร์ฟเวอร์ 60 วินาที ตอบถูกติดกันครบทุก 3 ข้อ (Combo x3, x6, x9)
+              เซิร์ฟเวอร์เพิ่มเวลาให้ทันที +5 วินาที รางวัลเซิร์ฟเวอร์สูงสุด 40 เหรียญ/60 XP
+              ต่อรอบ (เพดานโหมดนี้วันละ 120 เหรียญ) สถิติสูงสุดของคุณตอนนี้คือ{' '}
               <span className="font-mono font-bold text-slate-900 tabular-nums">
                 {profile.bestBlitzScore} ข้อ
               </span>
@@ -2466,7 +3064,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 <button
                   type="button"
                   disabled={loadingRun}
-                  onClick={() => startSpeedBlitz(card.key)}
+                  onClick={() => void startSpeedBlitz(card.key)}
                   className="mt-4 inline-flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-sky-600 px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-sky-700 disabled:opacity-50 whitespace-nowrap"
                 >
                   <Zap className="h-3.5 w-3.5" />
@@ -2573,7 +3171,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               <h3 className="text-lg font-bold text-slate-900">ร้านค้า & ภารกิจรายวัน</h3>
               <p className="mt-1 text-sm text-slate-600">
                 ใช้เหรียญบนเซิร์ฟเวอร์แลกสกินตัวละคร กรอบรูป และไอเทมช่วย 50:50 / +10 วินาที
-                ทำภารกิจรายวันรับเหรียญเพิ่มทุกวัน (โหมดฝึกในเครื่องไม่ได้เหรียญ/XP)
+                ทำภารกิจรายวันรับเหรียญเพิ่มทุกวัน (ทุกโหมดเกมตัดสินบนเซิร์ฟเวอร์ รางวัลรวมสูงสุด 600 เหรียญ/900 XP ต่อวัน)
               </p>
             </div>
             <button
@@ -2724,7 +3322,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   <p className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 text-xs text-slate-600">
                     {economyOffline
                       ? ECONOMY_OFFLINE_MESSAGE
-                      : 'กำลังโหลดภารกิจจากเซิร์ฟเวอร์… โหมดฝึกในเครื่องไม่นับความคืบหน้าภารกิจและไม่ได้เหรียญ/XP'}
+                      : 'กำลังโหลดภารกิจจากเซิร์ฟเวอร์…'}
                   </p>
                 )}
                 <p className="text-[11px] text-slate-400">
@@ -2788,7 +3386,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   ร้านไอเท็มตัวช่วยในเกม (Power-Ups)
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  ซื้อเก็บสะสมผ่านเซิร์ฟเวอร์ · โหมดฝึกใช้ฟรีไม่หักไอเทมจริง
+                  ซื้อเก็บสะสมผ่านเซิร์ฟเวอร์ · ใช้ในโหมดเซิร์ฟเวอร์หักไอเทมจริงจากคลัง
                 </p>
               </div>
               <div className="font-mono text-sm font-bold text-amber-700 tabular-nums">
@@ -2910,7 +3508,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
                 อ่านข้อความความรู้ O-NET ป.6 และสอบเข้า ม.1 แล้วตัดสินใจตัดสาย “จริง” หรือ “เท็จ” ให้ทันก่อนชนวนหมด!
-                ตอบไวให้ทันชนวน ทุกครบ 5 ลูกผ่านเวฟและฟื้นโล่ป้องกันทันที (โหมดฝึกซ้อม ไม่ได้เหรียญ/XP)
+                ตอบไวให้ทันชนวน ทุกครบ 5 ลูกผ่านเวฟและฟื้นโล่ป้องกันทันที เซิร์ฟเวอร์ตัดสินและให้รางวัลจริง สูงสุด 60 เหรียญ และ 90 XP ต่อรอบ (เหรียญโหมดนี้สูงสุด 180 เหรียญต่อวัน กู้สำเร็จอย่างน้อย 5 ลูกจึงได้รางวัล)
               </p>
             </div>
           </div>
