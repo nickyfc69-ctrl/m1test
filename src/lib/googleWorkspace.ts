@@ -384,6 +384,7 @@ export async function syncDatabaseToSheets(
       'active',
       'illustration_type',
       'illustration_data',
+      'gradeLevel',
     ],
     ...db.questions.map((q) => [
       q.id,
@@ -403,6 +404,7 @@ export async function syncDatabaseToSheets(
       q.active,
       q.illustration_type ?? 'none',
       q.illustration_data ? JSON.stringify(q.illustration_data) : '',
+      q.gradeLevel ?? '',
     ]),
   ];
 
@@ -722,12 +724,13 @@ export async function syncIncrementalQuestionsToSheets(
     q.active,
     q.illustration_type ?? 'none',
     q.illustration_data ? JSON.stringify(q.illustration_data) : '',
+    q.gradeLevel ?? '',
   ]);
 
   for (let i = 0; i < rows.length; i += SHEETS_BATCH_ROW_SIZE) {
     const chunk = rows.slice(i, i + SHEETS_BATCH_ROW_SIZE);
     await googleApiFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent('Questions_100!A:Q')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent('Questions_100!A:R')}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
       token,
       {
         method: 'POST',
