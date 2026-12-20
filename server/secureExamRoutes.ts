@@ -1801,7 +1801,7 @@ export function createSecureExamRouter(
         return res.json({
           ok: true,
           fileName,
-          model: 'gemini-4-hydrogen',
+          model: 'gemini-retry-fallback',
           count: drafts.length,
           drafts,
         });

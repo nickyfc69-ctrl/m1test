@@ -83,6 +83,54 @@ function normalizeDifficulty(raw: unknown, fallback: Difficulty): Difficulty {
   return fallback;
 }
 
+
+// Gemini model chain: primary model first, then fallbacks when Google
+// returns transient overload errors (503 UNAVAILABLE / high demand, 429, 5xx).
+const GEMINI_MODELS: string[] = Array.from(
+  new Set(
+    [
+      (process.env.GEMINI_MODEL || '').trim() || 'gemini-4-hydrogen',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+    ].filter(Boolean)
+  )
+);
+
+function isTransientGeminiError(err: unknown): boolean {
+  const e = err as { status?: number; statusCode?: number; code?: number; message?: string };
+  const code = e?.status ?? e?.statusCode ?? e?.code;
+  if (typeof code === 'number' && [429, 500, 502, 503, 504].includes(code)) return true;
+  const msg = String(e?.message || err || '');
+  return /UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|try again later|\"code\":\s*(429|500|502|503|504)/i.test(msg);
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function generateWithRetryAndFallback<T>(
+  call: (model: string) => Promise<T>
+): Promise<{ result: T; model: string }> {
+  let lastErr: unknown;
+  for (const model of GEMINI_MODELS) {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const result = await call(model);
+        if (model !== GEMINI_MODELS[0] || attempt > 1) {
+          console.warn(`[gemini] succeeded with model=${model} attempt=${attempt}`);
+        }
+        return { result, model };
+      } catch (err) {
+        lastErr = err;
+        if (!isTransientGeminiError(err)) throw err;
+        console.warn(
+          `[gemini] transient error model=${model} attempt=${attempt}: ${String((err as Error)?.message || err).slice(0, 200)}`
+        );
+        if (attempt < 2) await sleep(1500 * attempt);
+      }
+    }
+  }
+  throw lastErr;
+}
+
 export async function extractQuestionsFromExamMedia(params: {
   fileName: string;
   mimeType: string;
@@ -160,8 +208,9 @@ export async function extractQuestionsFromExamMedia(params: {
     '7. Extract up to 50 questions per file. Return an empty JSON array [] if no valid multiple-choice questions exist.',
   ].join('\n');
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const { result: response, model: usedModel } = await generateWithRetryAndFallback((model) =>
+    ai.models.generateContent({
+      model,
     contents: {
       parts: [
         {
@@ -208,7 +257,9 @@ export async function extractQuestionsFromExamMedia(params: {
         },
       },
     },
-  });
+    })
+  );
+  void usedModel;
 
   const rawText = (response.text ?? '[]').trim();
   let parsed: unknown;
