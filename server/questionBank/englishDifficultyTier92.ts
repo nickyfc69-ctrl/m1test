@@ -427,7 +427,7 @@ const SEEDS: EngSeed[] = [
     'The student ____ solar-car design won the national medal will represent Thailand in Japan.',
     'whose', ['who', 'which', 'whom'],
     'whose แสดงความเป็นเจ้าของเชื่อมระหว่าง The student กับ solar-car design (นักเรียนซึ่งแบบรถพลังงานแสงอาทิตย์ของเขาชนะรางวัล)',
-    'เมื่อคำนามหลังช่องว่างเป็นของคำนามข้างหน้า ให้ใช้ whose'
+    'เมื่อคำนามหลังช่องว่างเป็นของคำนามข้างหน้า ให้ใช้คำสรรพนามสัมพันธ์ที่แสดงความเป็นเจ้าของ'
   ],
   [
     'P5', 'HARD', 'Grammar P5 Hard (Gifted)', 'Gerund vs Infinitive (stop / remember)',

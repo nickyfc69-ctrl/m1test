@@ -288,7 +288,7 @@ const RAW_P4_ITEMS: CompactEnglishItem[] = [
     choices: ['No', 'Not', 'Don\'t', 'Doesn\'t'],
     correctIndex: 2,
     explanation: 'ประโยคห้ามปราม (Negative Imperative) ใช้โครงสร้าง "Don\'t + กริยาช่อง 1" จึงตอบ "Don\'t run"',
-    hint: 'ประโยคห้ามขึ้นต้นด้วย Don\'t ตามด้วยกริยาช่อง 1',
+    hint: 'ประโยคห้ามแบบคำสั่งขึ้นต้นด้วยรูปย่อของ do not ตามด้วยกริยาช่อง 1',
   },
   {
     n: 26,
