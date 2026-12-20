@@ -9,7 +9,8 @@
  * per-user unique idempotency key, so replays never double-grant.
  *
  * Earning is capped per Asia/Bangkok day (coins 600 / XP 900) with tighter
- * sub-caps for AI matches (150 coins) and exam submits (150 coins / 300 XP),
+ * sub-caps for AI matches (150 coins), exam submits (150 coins / 300 XP) and
+ * server-scored Bomb Defusal runs (180 coins),
  * plus diminishing returns for repeated AI wins (per level) and repeated
  * 1v1 wins against the same opponent.
  */
@@ -56,6 +57,7 @@ export const XP_DAILY_CAP = 900;
 export const AI_COIN_DAILY_CAP = 150;
 export const EXAM_COIN_DAILY_CAP = 150;
 export const EXAM_XP_DAILY_CAP = 300;
+export const BOMB_COIN_DAILY_CAP = 180;
 export const CHEST_MAX_OPENS_PER_DAY = 3;
 export const CHEST_COST = 80;
 /** Mirrors TREAT_COST in src/lib/gameArenaEngine.ts feedOrPlayWithPet. */
@@ -344,6 +346,7 @@ export function ensureEconomySchema(db: DatabaseSync): void {
       ai_coins INTEGER NOT NULL DEFAULT 0,
       exam_coins INTEGER NOT NULL DEFAULT 0,
       exam_xp INTEGER NOT NULL DEFAULT 0,
+      bomb_coins INTEGER NOT NULL DEFAULT 0,
       chest_opens INTEGER NOT NULL DEFAULT 0,
       pet_treats INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (uid, date_key)
@@ -357,6 +360,13 @@ export function ensureEconomySchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_economy_ledger_uid_ts ON economy_ledger(uid, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_economy_ledger_uid_date_source ON economy_ledger(uid, date_key, source);
   `);
+  // Migration for databases created before the bomb-run sub-cap existed.
+  const dailyCols = db.prepare('PRAGMA table_info(economy_daily)').all() as unknown as Array<{
+    name: string;
+  }>;
+  if (!dailyCols.some((c) => c.name === 'bomb_coins')) {
+    db.exec('ALTER TABLE economy_daily ADD COLUMN bomb_coins INTEGER NOT NULL DEFAULT 0');
+  }
   clampInflatedWallets(db);
 }
 
@@ -379,6 +389,7 @@ interface DailyRow {
   ai_coins: number;
   exam_coins: number;
   exam_xp: number;
+  bomb_coins: number;
   chest_opens: number;
   pet_treats: number;
 }
@@ -643,7 +654,7 @@ export interface GrantOptions {
   now?: number;
   /** When false, the grant bypasses daily caps (welcome/legacy only). */
   countTowardDailyCap?: boolean;
-  subCaps?: { aiCoins?: number; examCoins?: number; examXp?: number };
+  subCaps?: { aiCoins?: number; examCoins?: number; examXp?: number; bombCoins?: number };
   audit?: EconomyAuditFn;
   actorRole?: string | null;
   ipAddress?: string;
@@ -704,6 +715,9 @@ export function grantEconomyReward(db: DatabaseSync, opts: GrantOptions): GrantR
       if (opts.subCaps?.examXp !== undefined) {
         grantedXp = applyDailyCap(grantedXp, daily.exam_xp, opts.subCaps.examXp);
       }
+      if (opts.subCaps?.bombCoins !== undefined) {
+        grantedCoins = applyDailyCap(grantedCoins, daily.bomb_coins, opts.subCaps.bombCoins);
+      }
     }
 
     const nextCoins = wallet.coins + grantedCoins;
@@ -718,7 +732,8 @@ export function grantEconomyReward(db: DatabaseSync, opts: GrantOptions): GrantR
       db.prepare(
         `UPDATE economy_daily
          SET coins_earned = coins_earned + ?, xp_earned = xp_earned + ?,
-             ai_coins = ai_coins + ?, exam_coins = exam_coins + ?, exam_xp = exam_xp + ?
+             ai_coins = ai_coins + ?, exam_coins = exam_coins + ?, exam_xp = exam_xp + ?,
+             bomb_coins = bomb_coins + ?
          WHERE uid = ? AND date_key = ?`
       ).run(
         grantedCoins,
@@ -726,6 +741,7 @@ export function grantEconomyReward(db: DatabaseSync, opts: GrantOptions): GrantR
         opts.subCaps?.aiCoins !== undefined ? grantedCoins : 0,
         opts.subCaps?.examCoins !== undefined ? grantedCoins : 0,
         opts.subCaps?.examXp !== undefined ? grantedXp : 0,
+        opts.subCaps?.bombCoins !== undefined ? grantedCoins : 0,
         opts.uid,
         dateKey
       );
@@ -1263,6 +1279,8 @@ export function registerEconomyRoutes(router: Router, deps: EconomyDeps): void {
         coinDailyCap: COIN_DAILY_CAP,
         xpEarnedToday: daily.xp_earned,
         xpDailyCap: XP_DAILY_CAP,
+        bombCoinsEarnedToday: daily.bomb_coins ?? 0,
+        bombCoinDailyCap: BOMB_COIN_DAILY_CAP,
         dateKey,
       },
       badges: syncEconomyBadges(db, uid, now),

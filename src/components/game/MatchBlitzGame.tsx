@@ -5,12 +5,23 @@ import {
   Coins,
   Flame,
   Layers,
+  Loader2,
   RotateCcw,
   Sparkles,
   Timer,
   Trophy,
 } from 'lucide-react';
-import { MATCH_DECKS, MatchDeckConfig, MatchDeckId, MatchPairCard } from '../../lib/gameArenaEngine';
+import { MATCH_DECKS, MatchDeckId } from '../../lib/gameArenaEngine';
+import {
+  ArenaRewardRules,
+  ArenaRunCard,
+  ArenaRunSummary,
+  DEFAULT_ARENA_REWARD_RULES,
+  abandonArenaRun,
+  finishArenaRun,
+  matchAttemptArenaRun,
+  startArenaRun,
+} from '../../lib/arenaRunClient';
 import {
   playCardFlip,
   playMatchCombo,
@@ -22,15 +33,6 @@ import {
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
 
-interface BoardCard {
-  uid: string;
-  pairId: string;
-  side: 'left' | 'right';
-  text: string;
-  categoryTag: string;
-  matched: boolean;
-}
-
 export interface MatchBlitzResult {
   deckId: MatchDeckId;
   deckTitleTh: string;
@@ -38,8 +40,12 @@ export interface MatchBlitzResult {
   pairsMatched: number;
   wavesCleared: number;
   maxCombo: number;
+  /** Actual coins granted by the server (already capped). */
   coinsEarned: number;
+  /** Actual XP granted by the server (already capped). */
   xpEarned: number;
+  /** Server explanation of the reward (caps, eligibility, ...). */
+  rewardNoteTh?: string;
 }
 
 interface MatchBlitzGameProps {
@@ -49,81 +55,10 @@ interface MatchBlitzGameProps {
   onExit: () => void;
 }
 
-const INITIAL_TIME_SEC = 45;
-const PAIRS_PER_WAVE = 6;
-const WAVE_CLEAR_BONUS_SEC = 8;
+type Phase = 'LOADING' | 'PLAYING' | 'SUMMARY' | 'ERROR';
 
-function shuffleArray<T>(items: T[]): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-const MATCH_SEEN_KEY = 'smart-m1-match-seen-v1';
-
-function loadSeenPairIds(deckId: string): Set<string> {
-  try {
-    const raw = window.localStorage.getItem(MATCH_SEEN_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
-    return new Set(Array.isArray(parsed[deckId]) ? parsed[deckId] : []);
-  } catch {
-    return new Set();
-  }
-}
-
-function saveSeenPairIds(deckId: string, ids: Set<string>): void {
-  try {
-    const raw = window.localStorage.getItem(MATCH_SEEN_KEY);
-    const parsed = raw ? (JSON.parse(raw) as Record<string, string[]>) : {};
-    parsed[deckId] = Array.from(ids);
-    window.localStorage.setItem(MATCH_SEEN_KEY, JSON.stringify(parsed));
-  } catch {
-    // storage unavailable: in-run no-repeat still applies
-  }
-}
-
-function dealWaveCards(deck: MatchDeckConfig, usedIds: Set<string>): { cards: BoardCard[]; nextUsed: Set<string>; cycleReset: boolean } {
-  let pool = deck.pairs.filter((p) => !usedIds.has(p.id));
-  let nextUsed = new Set(usedIds);
-  let cycleReset = false;
-  if (pool.length < PAIRS_PER_WAVE) {
-    // Deck exhausted (across games too): new cycle, but keep the most
-    // recent wave excluded so pairs do not repeat immediately.
-    cycleReset = usedIds.size > 0;
-    const recent = Array.from(usedIds).slice(-PAIRS_PER_WAVE);
-    pool = deck.pairs.filter((p) => !recent.includes(p.id));
-    if (pool.length < PAIRS_PER_WAVE) pool = [...deck.pairs];
-    nextUsed = new Set<string>(recent);
-  }
-  const chosen: MatchPairCard[] = shuffleArray(pool).slice(0, PAIRS_PER_WAVE);
-  chosen.forEach((p) => nextUsed.add(p.id));
-
-  const leftCards: BoardCard[] = chosen.map((pair) => ({
-    uid: `${pair.id}-L-${Math.random().toString(36).slice(2, 6)}`,
-    pairId: pair.id,
-    side: 'left',
-    text: pair.leftText,
-    categoryTag: pair.categoryTag,
-    matched: false,
-  }));
-
-  const rightCards: BoardCard[] = chosen.map((pair) => ({
-    uid: `${pair.id}-R-${Math.random().toString(36).slice(2, 6)}`,
-    pairId: pair.id,
-    side: 'right',
-    text: pair.rightText,
-    categoryTag: pair.categoryTag,
-    matched: false,
-  }));
-
-  return {
-    cards: shuffleArray([...leftCards, ...rightCards]),
-    nextUsed,
-    cycleReset,
-  };
+function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback;
 }
 
 export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
@@ -138,215 +73,356 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
     [deckId]
   );
 
-  const [gameState, setGameState] = useState<'PLAYING' | 'SUMMARY'>('PLAYING');
-  const [cards, setCards] = useState<BoardCard[]>([]);
-  const [selectedUid, setSelectedUid] = useState<string | null>(null);
-  const [wrongPairUids, setWrongPairUids] = useState<string[]>([]);
-  const [flashSuccessUids, setFlashSuccessUids] = useState<string[]>([]);
-  const [timeLeft, setTimeLeft] = useState<number>(INITIAL_TIME_SEC);
+  const [phase, setPhase] = useState<Phase>('LOADING');
+  const [runId, setRunId] = useState<string | null>(null);
+  const [cards, setCards] = useState<ArenaRunCard[]>([]);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [wrongCardIds, setWrongCardIds] = useState<string[]>([]);
+  const [flashSuccessIds, setFlashSuccessIds] = useState<string[]>([]);
+  const [deadlineAt, setDeadlineAt] = useState<number | null>(null);
+  const [timeLeft, setTimeLeft] = useState<number>(0);
   const [score, setScore] = useState<number>(0);
   const [combo, setCombo] = useState<number>(0);
   const [maxCombo, setMaxCombo] = useState<number>(0);
   const [pairsMatched, setPairsMatched] = useState<number>(0);
   const [wavesCleared, setWavesCleared] = useState<number>(0);
-  const [bannerNote, setBannerNote] = useState<string>('แตะการ์ดโจทย์ 1 ใบ แล้วแตะการ์ดคำตอบที่คู่กันให้ไวที่สุด!');
+  const [rewardRules, setRewardRules] = useState<ArenaRewardRules>(
+    DEFAULT_ARENA_REWARD_RULES.match
+  );
+  const [bannerNote, setBannerNote] = useState<string>(
+    'แตะการ์ดโจทย์ 1 ใบ แล้วแตะการ์ดคำตอบที่คู่กันให้ไวที่สุด!'
+  );
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<boolean>(false);
+  const [showExitConfirm, setShowExitConfirm] = useState<boolean>(false);
   const [finalResult, setFinalResult] = useState<MatchBlitzResult | null>(null);
+  const [serverSummary, setServerSummary] = useState<ArenaRunSummary | null>(null);
 
-  const usedPairIdsRef = useRef<Set<string>>(new Set());
   const finishedRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+  const runIdRef = useRef<string | null>(null);
+  const deadlineRef = useRef<number | null>(null);
+  const lastTickSecRef = useRef<number>(-1);
   const wrongTimerRef = useRef<number | null>(null);
-  const waveTimerRef = useRef<number | null>(null);
+  const flashTimerRef = useRef<number | null>(null);
 
-  // Refs for latest metrics when timer hits 0
-  const metricsRef = useRef({ score: 0, pairsMatched: 0, wavesCleared: 0, maxCombo: 0 });
   useEffect(() => {
-    metricsRef.current = { score, pairsMatched, wavesCleared, maxCombo };
-  }, [score, pairsMatched, wavesCleared, maxCombo]);
-
-  const clearTimers = useCallback(() => {
-    if (wrongTimerRef.current !== null) {
-      window.clearTimeout(wrongTimerRef.current);
-      wrongTimerRef.current = null;
-    }
-    if (waveTimerRef.current !== null) {
-      window.clearTimeout(waveTimerRef.current);
-      waveTimerRef.current = null;
-    }
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (wrongTimerRef.current !== null) window.clearTimeout(wrongTimerRef.current);
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+    };
   }, []);
 
-  const startFreshRun = useCallback(
-    (targetDeck: MatchDeckConfig) => {
-      clearTimers();
+  const applyClock = useCallback((nextDeadlineAt: number | null, timeLeftSec: number | null) => {
+    const deadline =
+      nextDeadlineAt ?? (timeLeftSec !== null ? Date.now() + timeLeftSec * 1000 : null);
+    deadlineRef.current = deadline;
+    setDeadlineAt(deadline);
+    if (deadline !== null) {
+      setTimeLeft(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+    } else if (timeLeftSec !== null) {
+      setTimeLeft(Math.max(0, Math.ceil(timeLeftSec)));
+    }
+    lastTickSecRef.current = -1;
+  }, []);
+
+  const showSummary = useCallback(
+    (server: ArenaRunSummary, forDeckId: MatchDeckId) => {
+      if (finishedRef.current) return;
+      finishedRef.current = true;
+      const forDeck = MATCH_DECKS.find((d) => d.id === forDeckId) ?? MATCH_DECKS[0];
+      if (server.pairsMatched >= 4) {
+        playVictoryFanfare();
+      }
+      const res: MatchBlitzResult = {
+        deckId: forDeck.id,
+        deckTitleTh: forDeck.titleTh,
+        score: server.score,
+        pairsMatched: server.pairsMatched,
+        wavesCleared: server.wavesCleared,
+        maxCombo: server.maxCombo,
+        coinsEarned: server.coinsGranted,
+        xpEarned: server.xpGranted,
+        rewardNoteTh: server.rewardNoteTh,
+      };
+      setServerSummary(server);
+      setFinalResult(res);
+      setShowExitConfirm(false);
+      setPhase('SUMMARY');
+      onComplete(res);
+    },
+    [onComplete]
+  );
+
+  /** Finish on the server and claim whatever reward it grants. */
+  const finishRun = useCallback(async () => {
+    if (busy || finishedRef.current || !runIdRef.current) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      const { summary } = await finishArenaRun(runIdRef.current, 'match');
+      if (!mountedRef.current) return;
+      showSummary(summary, deckId);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setActionError(errorMessage(err, 'จบรอบบนเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองอีกครั้ง'));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  }, [busy, deckId, showSummary]);
+
+  const startRun = useCallback(
+    async (targetDeckId: MatchDeckId) => {
+      const prevRunId = runIdRef.current;
+      const prevFinished = finishedRef.current;
+      setPhase('LOADING');
+      setBusy(true);
       finishedRef.current = false;
-      usedPairIdsRef.current = loadSeenPairIds(targetDeck.id);
-      const firstWave = dealWaveCards(targetDeck, usedPairIdsRef.current);
-      usedPairIdsRef.current = firstWave.nextUsed;
-      saveSeenPairIds(targetDeck.id, firstWave.nextUsed);
-      setCards(firstWave.cards);
-      setSelectedUid(null);
-      setWrongPairUids([]);
-      setFlashSuccessUids([]);
-      setTimeLeft(INITIAL_TIME_SEC);
+      setSelectedCardId(null);
+      setWrongCardIds([]);
+      setFlashSuccessIds([]);
       setScore(0);
       setCombo(0);
       setMaxCombo(0);
       setPairsMatched(0);
       setWavesCleared(0);
-      setBannerNote('แตะการ์ดโจทย์ 1 ใบ แล้วแตะการ์ดคำตอบที่คู่กันให้ไวที่สุด!');
       setFinalResult(null);
-      playMatchStartSound();
-      setGameState('PLAYING');
+      setServerSummary(null);
+      setActionError(null);
+      setLoadError(null);
+      setShowExitConfirm(false);
+      setBannerNote('แตะการ์ดโจทย์ 1 ใบ แล้วแตะการ์ดคำตอบที่คู่กันให้ไวที่สุด!');
+
+      if (prevRunId && !prevFinished) {
+        void abandonArenaRun(prevRunId).catch(() => undefined);
+      }
+
+      try {
+        const res = await startArenaRun({ mode: 'match', deckId: targetDeckId });
+        if (!mountedRef.current) return;
+        runIdRef.current = res.runId;
+        setRunId(res.runId);
+        setCards(res.cards ?? []);
+        setScore(res.state.score);
+        setCombo(res.state.combo);
+        setMaxCombo(res.state.maxCombo);
+        setPairsMatched(res.state.pairsMatched);
+        setWavesCleared(res.state.wavesCleared);
+        setRewardRules(res.rewardRules);
+        applyClock(res.state.deadlineAt, res.state.timeLeftSec);
+        if (res.cycleReset) {
+          setBannerNote('เล่นครบทุกคู่ในเด็คนี้แล้ว! เริ่มรอบใหม่โดยเว้นคู่ที่เพิ่งเล่น');
+        }
+        playMatchStartSound();
+        setPhase('PLAYING');
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setLoadError(errorMessage(err, 'เริ่มรอบจับคู่บนเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่'));
+        setPhase('ERROR');
+      } finally {
+        if (mountedRef.current) setBusy(false);
+      }
     },
-    [clearTimers]
+    [applyClock]
   );
 
-  // Initialize on mount or deck change
   useEffect(() => {
-    startFreshRun(deck);
-    return () => clearTimers();
-  }, [deck, startFreshRun, clearTimers]);
+    void startRun(initialDeckId);
+    // Start exactly one run on mount; deck switches go through startRun.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const finishGame = useCallback(() => {
-    if (finishedRef.current) return;
-    finishedRef.current = true;
-    clearTimers();
-    const { score: finalScore, pairsMatched: finalPairs, wavesCleared: finalWaves, maxCombo: finalMaxCombo } =
-      metricsRef.current;
-
-    const coinsEarned = 0; // โหมดฝึกซ้อม
-    const xpEarned = 0;
-
-    if (finalPairs >= 4) {
-      playVictoryFanfare();
-    }
-
-    const res: MatchBlitzResult = {
-      deckId: deck.id,
-      deckTitleTh: deck.titleTh,
-      score: finalScore,
-      pairsMatched: finalPairs,
-      wavesCleared: finalWaves,
-      maxCombo: finalMaxCombo,
-      coinsEarned,
-      xpEarned,
-    };
-    setFinalResult(res);
-    setGameState('SUMMARY');
-    onComplete(res);
-  }, [clearTimers, deck.id, deck.titleTh, onComplete]);
-
-  // Countdown clock
+  // Countdown display driven by the server deadline; expiry finishes the run.
   useEffect(() => {
-    if (gameState !== 'PLAYING') return;
+    if (phase !== 'PLAYING') return;
     const interval = window.setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          playTimeoutSound();
-          window.clearInterval(interval);
-          window.setTimeout(() => finishGame(), 0);
-          return 0;
-        }
-        if (prev <= 6) {
-          playTickUrgent();
-        }
-        return prev - 1;
-      });
-    }, 1000);
+      const deadline = deadlineRef.current;
+      if (deadline === null) return;
+      const left = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setTimeLeft(left);
+      if (left <= 5 && left > 0 && lastTickSecRef.current !== left) {
+        lastTickSecRef.current = left;
+        playTickUrgent();
+      }
+      if (left <= 0) {
+        window.clearInterval(interval);
+        playTimeoutSound();
+        void finishRun();
+      }
+    }, 250);
     return () => window.clearInterval(interval);
-  }, [gameState, finishGame]);
+  }, [phase, deadlineAt, finishRun]);
 
-  const handleCardTap = (card: BoardCard) => {
-    if (gameState !== 'PLAYING' || card.matched || wrongPairUids.length > 0) return;
+  const abandonAndExit = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (runIdRef.current && !finishedRef.current) {
+        await abandonArenaRun(runIdRef.current).catch(() => undefined);
+      }
+    } finally {
+      finishedRef.current = true;
+      if (mountedRef.current) setBusy(false);
+      onExit();
+    }
+  }, [busy, onExit]);
 
-    // Deselect same card
-    if (selectedUid === card.uid) {
-      setSelectedUid(null);
+  const handleExitClick = () => {
+    if (busy) return;
+    if (pairsMatched >= 4) {
+      // Enough pairs to claim a reward: let the player choose.
+      setShowExitConfirm(true);
+      return;
+    }
+    void abandonAndExit();
+  };
+
+  const handleCardTap = async (card: ArenaRunCard) => {
+    if (phase !== 'PLAYING' || card.matched || busy || wrongCardIds.length > 0) return;
+    if (!runId) return;
+
+    if (selectedCardId === card.cardId) {
+      setSelectedCardId(null);
       return;
     }
 
     playCardFlip();
 
-    if (!selectedUid) {
-      setSelectedUid(card.uid);
+    if (!selectedCardId) {
+      setSelectedCardId(card.cardId);
       return;
     }
 
-    const firstCard = cards.find((c) => c.uid === selectedUid);
-    if (!firstCard || firstCard.matched) {
-      setSelectedUid(card.uid);
+    const firstCard = cards.find((c) => c.cardId === selectedCardId);
+    if (!firstCard || firstCard.matched || firstCard.side === card.side) {
+      // Switch selection to the newly tapped card of the same side.
+      setSelectedCardId(card.cardId);
       return;
     }
 
-    // If tapped another card of same side, smoothly switch selection
-    if (firstCard.side === card.side) {
-      setSelectedUid(card.uid);
-      return;
-    }
+    // Opposite sides: the server judges the pair. Input locks in flight.
+    setBusy(true);
+    setActionError(null);
+    const prevScore = score;
+    try {
+      const res = await matchAttemptArenaRun(runId, firstCard.cardId, card.cardId);
+      if (!mountedRef.current) return;
 
-    // Check pair match!
-    if (firstCard.pairId === card.pairId) {
-      const nextCombo = combo + 1;
-      const pointsGain = 20 + Math.min(nextCombo, 10) * 5;
-      playMatchCombo(nextCombo);
-      if (nextCombo >= 3) playStreakSound(nextCombo);
+      setScore(res.score);
+      setCombo(res.combo);
+      setMaxCombo(res.maxCombo);
+      setPairsMatched(res.pairsMatched);
+      setWavesCleared(res.wavesCleared);
+      applyClock(res.deadlineAt, res.timeLeftSec);
+      setSelectedCardId(null);
 
-      setSelectedUid(null);
-      setCombo(nextCombo);
-      setMaxCombo((prev) => Math.max(prev, nextCombo));
-      setScore((prev) => prev + pointsGain);
-      setPairsMatched((prev) => prev + 1);
-      setFlashSuccessUids([firstCard.uid, card.uid]);
-      setBannerNote(
-        nextCombo >= 3
-          ? `คอมโบสายฟ้า x${nextCombo}! +${pointsGain} คะแนน`
-          : `จับคู่ถูกต้อง! +${pointsGain} คะแนน`
-      );
-
-      const updatedCards = cards.map((c) =>
-        c.uid === firstCard.uid || c.uid === card.uid ? { ...c, matched: true } : c
-      );
-      setCards(updatedCards);
-
-      const remaining = updatedCards.filter((c) => !c.matched).length;
-      if (remaining === 0) {
-        // Wave cleared! Deal next wave after quick 320ms celebration
-        setWavesCleared((prev) => prev + 1);
-        setTimeLeft((prev) => prev + WAVE_CLEAR_BONUS_SEC);
-        setBannerNote(`เคลียร์กระดานสำเร็จ! โบนัสเวลา +${WAVE_CLEAR_BONUS_SEC} วินาที — แจกไพ่ชุดใหม่!`);
-        playVictoryFanfare();
-
-        waveTimerRef.current = window.setTimeout(() => {
-          const nextWave = dealWaveCards(deck, usedPairIdsRef.current);
-          usedPairIdsRef.current = nextWave.nextUsed;
-          saveSeenPairIds(deck.id, nextWave.nextUsed);
-          if (nextWave.cycleReset) {
-            setBannerNote('เล่นครบทุกคู่ในเด็คนี้แล้ว! เริ่มรอบใหม่โดยเว้นคู่ที่เพิ่งเล่น');
-          }
-          setCards(nextWave.cards);
-          setFlashSuccessUids([]);
-        }, 340);
-      } else {
-        window.setTimeout(() => {
-          setFlashSuccessUids([]);
-        }, 220);
+      if (res.cards) {
+        setCards(res.cards);
+      } else if (res.matched) {
+        setCards((prev) =>
+          prev.map((c) =>
+            c.cardId === firstCard.cardId || c.cardId === card.cardId
+              ? { ...c, matched: true }
+              : c
+          )
+        );
       }
-    } else {
-      // Mismatch
-      playWrongBuzz();
-      setSelectedUid(null);
-      setCombo(0);
-      setWrongPairUids([firstCard.uid, card.uid]);
-      setTimeLeft((prev) => Math.max(1, prev - 2));
-      setBannerNote('ยังไม่ตรงคู่นะ! ลองอ่านคำอีกครั้ง (-2 วินาที)');
 
-      wrongTimerRef.current = window.setTimeout(() => {
-        setWrongPairUids([]);
-      }, 320);
+      if (res.matched) {
+        playMatchCombo(res.combo);
+        if (res.combo >= 3) playStreakSound(res.combo);
+        const gained = res.score - prevScore;
+        setFlashSuccessIds([firstCard.cardId, card.cardId]);
+        if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = window.setTimeout(() => setFlashSuccessIds([]), 340);
+        if (res.waveCleared) {
+          playVictoryFanfare();
+          setBannerNote('เคลียร์กระดานสำเร็จ! เซิร์ฟเวอร์แจกไพ่ชุดใหม่และเพิ่มเวลาให้แล้ว');
+        } else {
+          setBannerNote(
+            res.combo >= 3
+              ? `คอมโบสายฟ้า x${res.combo}!${gained > 0 ? ` +${gained} คะแนน` : ''}`
+              : `จับคู่ถูกต้อง!${gained > 0 ? ` +${gained} คะแนน` : ''}`
+          );
+        }
+      } else {
+        playWrongBuzz();
+        setWrongCardIds([firstCard.cardId, card.cardId]);
+        setBannerNote('ยังไม่ตรงคู่นะ! ลองอ่านคำอีกครั้ง (เวลาลดตามกติกาเซิร์ฟเวอร์)');
+        if (wrongTimerRef.current !== null) window.clearTimeout(wrongTimerRef.current);
+        wrongTimerRef.current = window.setTimeout(() => setWrongCardIds([]), 340);
+      }
+
+      if (res.flagged) {
+        setBannerNote('เซิร์ฟเวอร์บันทึกการจับคู่ครั้งนี้ไว้เพื่อตรวจสอบความเร็ว');
+      }
+
+      if (res.gameOver) {
+        if (res.summary) {
+          showSummary(res.summary, deckId);
+        } else {
+          setBusy(false);
+          await finishRun();
+          return;
+        }
+      }
+    } catch (err) {
+      if (!mountedRef.current) return;
+      // Keep the board as-is; the player can tap again or finish to resync.
+      setSelectedCardId(null);
+      setActionError(errorMessage(err, 'ส่งการจับคู่ไปเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองแตะอีกครั้ง'));
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
   };
 
-  if (gameState === 'SUMMARY' && finalResult) {
+  if (phase === 'ERROR') {
+    return (
+      <div className="mx-auto max-w-2xl rounded-2xl border border-rose-200 bg-rose-50 p-8 text-center">
+        <div className="text-base font-bold text-rose-800">เริ่มรอบจับคู่สายฟ้าไม่สำเร็จ</div>
+        <p className="mt-2 text-sm text-rose-700">
+          {loadError ?? 'เชื่อมต่อเซิร์ฟเวอร์เกมไม่สำเร็จ กรุณาลองใหม่'}
+        </p>
+        <div className="mt-5 flex flex-wrap justify-center gap-3">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void startRun(deckId)}
+            className="min-h-[44px] rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+          >
+            ลองเริ่มใหม่
+          </button>
+          <button
+            type="button"
+            onClick={onExit}
+            className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+          >
+            กลับหน้าลานเกม
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'LOADING') {
+    return (
+      <div className="mx-auto flex max-w-2xl flex-col items-center justify-center rounded-2xl border border-slate-200 bg-white p-12 text-center">
+        <Loader2 className="h-8 w-8 animate-spin text-indigo-600" />
+        <p className="mt-3 text-sm font-semibold text-slate-800">
+          กำลังแจกการ์ดจับคู่จากเซิร์ฟเวอร์...
+        </p>
+      </div>
+    );
+  }
+
+  if (phase === 'SUMMARY' && finalResult && serverSummary) {
     const isNewRecord = finalResult.score > bestMatchScore && finalResult.score > 0;
+    const capped =
+      serverSummary.coinsRequested > serverSummary.coinsGranted ||
+      serverSummary.xpRequested > serverSummary.xpGranted;
     return (
       <div className="mx-auto max-w-2xl space-y-5">
         <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center sm:p-8">
@@ -383,26 +459,40 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">รางวัลรอบนี้</div>
-              <div className="mt-1 font-mono text-sm font-bold text-amber-700 tabular-nums">
-                โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP
+              <div className="text-xs text-slate-500">รางวัลที่ได้รับจริง</div>
+              <div className="mt-1 font-mono text-base font-bold text-amber-700 tabular-nums">
+                +{finalResult.coinsEarned} เหรียญ · +{finalResult.xpEarned} XP
               </div>
             </div>
           </div>
+
+          {(finalResult.rewardNoteTh || capped || !serverSummary.eligible) && (
+            <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-sm leading-relaxed text-amber-900">
+              {finalResult.rewardNoteTh ? (
+                <p>{finalResult.rewardNoteTh}</p>
+              ) : !serverSummary.eligible ? (
+                <p>รอบนี้ยังไม่เข้าเงื่อนไขรับรางวัลตามกติกาของเซิร์ฟเวอร์</p>
+              ) : null}
+              {capped && (
+                <p className="mt-1 text-xs text-amber-800 tabular-nums">
+                  คะแนนรอบนี้คิดเป็น {serverSummary.coinsRequested} เหรียญ /{' '}
+                  {serverSummary.xpRequested} XP แต่ได้รับจริงตามเพดานรางวัลของเซิร์ฟเวอร์
+                </p>
+              )}
+            </div>
+          )}
 
           <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
             {MATCH_DECKS.map((d) => (
               <button
                 key={d.id}
                 type="button"
+                disabled={busy}
                 onClick={() => {
-                  if (d.id === deckId) {
-                    startFreshRun(d);
-                  } else {
-                    setDeckId(d.id);
-                  }
+                  setDeckId(d.id);
+                  void startRun(d.id);
                 }}
-                className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`min-h-[38px] rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${
                   d.id === deckId
                     ? 'bg-indigo-600 text-white'
                     : 'border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -416,8 +506,9 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
-              onClick={() => startFreshRun(deck)}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
+              disabled={busy}
+              onClick={() => void startRun(deckId)}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <RotateCcw className="h-4 w-4" />
               เล่นอีกครั้ง
@@ -436,6 +527,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
   }
 
   const remainingPairs = Math.ceil(cards.filter((c) => !c.matched).length / 2);
+  const totalPairs = Math.ceil(cards.length / 2);
 
   return (
     <div className="mx-auto max-w-5xl space-y-4">
@@ -444,8 +536,9 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
         <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={onExit}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            disabled={busy}
+            onClick={handleExitClick}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap shrink-0"
           >
             <ArrowLeft className="h-4 w-4" />
             ออก
@@ -479,10 +572,61 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
           </div>
           <div className="hidden items-center gap-1 font-mono text-xs font-semibold text-slate-600 sm:flex">
             <Layers className="h-3.5 w-3.5" />
-            เหลือ {remainingPairs}/{PAIRS_PER_WAVE} คู่
+            เหลือ {remainingPairs}/{totalPairs} คู่
           </div>
         </div>
       </div>
+
+      {showExitConfirm && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5">
+          <div className="text-sm font-bold text-amber-900">ออกจากรอบจับคู่ตอนนี้?</div>
+          <p className="mt-1 text-sm text-amber-800">
+            จับคู่ไปแล้ว {pairsMatched} คู่ เลือกจบรอบเพื่อรับรางวัลตามที่เซิร์ฟเวอร์คำนวณ
+            (สูงสุด {rewardRules.maxCoinsPerRun} เหรียญ / {rewardRules.maxXpPerRun} XP ต่อรอบ)
+            หรือทิ้งรอบนี้โดยไม่รับรางวัล
+          </p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void finishRun()}
+              className="min-h-[44px] rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              จบรอบและรับรางวัล
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void abandonAndExit()}
+              className="min-h-[44px] rounded-xl border border-rose-300 bg-white px-5 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+            >
+              ทิ้งรอบ ไม่รับรางวัล
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setShowExitConfirm(false)}
+              className="min-h-[44px] rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+            >
+              เล่นต่อ
+            </button>
+          </div>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void finishRun()}
+            className="min-h-[38px] rounded-lg border border-rose-300 bg-white px-3 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap"
+          >
+            จบรอบเพื่อซิงก์สรุปผล
+          </button>
+        </div>
+      )}
 
       {/* Felt Academy Card Table (60-30-10 color budget: deep velvet navy surface + crisp white cards) */}
       <div className="rounded-2xl border border-slate-800 bg-[#0F2744] p-4 shadow-sm sm:p-6">
@@ -493,20 +637,21 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
           </div>
           <div className="flex items-center gap-2 font-mono text-[11px] text-sky-200/90 tabular-nums">
             <Coins className="h-3.5 w-3.5 text-amber-300" />
-            เคลียร์กระดานรับ +{WAVE_CLEAR_BONUS_SEC} วิ
+            รางวัลสูงสุด {rewardRules.maxCoinsPerRun} เหรียญ / {rewardRules.maxXpPerRun} XP ต่อรอบ
+            · เซิร์ฟเวอร์ตัดสินตอนจบ
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
           {cards.map((card) => {
-            const isSelected = selectedUid === card.uid;
-            const isWrong = wrongPairUids.includes(card.uid);
-            const isSuccessFlash = flashSuccessUids.includes(card.uid);
+            const isSelected = selectedCardId === card.cardId;
+            const isWrong = wrongCardIds.includes(card.cardId);
+            const isSuccessFlash = flashSuccessIds.includes(card.cardId);
 
             if (card.matched && !isSuccessFlash) {
               return (
                 <div
-                  key={card.uid}
+                  key={card.cardId}
                   aria-hidden="true"
                   className="min-h-[88px] rounded-xl border border-dashed border-sky-800/60 bg-[#0B1E36]/40"
                 />
@@ -515,12 +660,12 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
 
             return (
               <button
-                key={card.uid}
+                key={card.cardId}
                 type="button"
-                disabled={card.matched}
+                disabled={card.matched || busy}
                 aria-pressed={isSelected}
-                onClick={() => handleCardTap(card)}
-                className={`group relative flex min-h-[88px] flex-col justify-between rounded-xl border-2 p-3 text-left transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-amber-300 ${
+                onClick={() => void handleCardTap(card)}
+                className={`group relative flex min-h-[88px] flex-col justify-between rounded-xl border-2 p-3 text-left transition-all duration-150 focus:outline-none focus:ring-2 focus:ring-amber-300 disabled:cursor-wait ${
                   isSuccessFlash
                     ? 'scale-95 border-emerald-400 bg-emerald-50 text-emerald-950'
                     : isWrong
@@ -547,6 +692,13 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
             );
           })}
         </div>
+
+        {busy && (
+          <p className="mt-3 inline-flex items-center gap-1.5 text-xs font-medium text-sky-200">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            กำลังส่งให้เซิร์ฟเวอร์ตรวจ...
+          </p>
+        )}
       </div>
     </div>
   );

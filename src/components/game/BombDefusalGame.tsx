@@ -4,6 +4,7 @@ import {
   Check,
   Coins,
   Flame,
+  LogOut,
   RotateCcw,
   Shield,
   Timer,
@@ -13,7 +14,19 @@ import {
 } from 'lucide-react';
 import { BOMB_DEFUSAL_IMAGE_SRC } from '../../lib/gameArenaEngine';
 import { CoinBreakdownItem } from '../../lib/activityMonitorClient';
-import { fetchBombStatements, BombStatement } from '../../lib/practiceGameClient';
+import {
+  abandonBombRun,
+  answerBombRun,
+  BombAnswerValue,
+  BombRunError,
+  BombRunStatement,
+  BombRunSummary,
+  BombRewardRules,
+  DEFAULT_BOMB_REWARD_RULES,
+  finishBombRun,
+  nextBombRun,
+  startBombRun,
+} from '../../lib/practiceGameClient';
 import { QuestionIllustration } from '../QuestionIllustration';
 import {
   playCorrectChime,
@@ -40,9 +53,16 @@ export interface BombDefusalResult {
   wavesCleared: number;
   speedDefuses: number;
   activeSec: number;
+  /** เหรียญ/XP ที่เซิร์ฟเวอร์ให้จริงในรอบนี้ (หลังเพดานรางวัล) */
   coinsEarned: number;
   xpEarned: number;
   coinBreakdown: CoinBreakdownItem[];
+  runId?: string;
+  rewardNoteTh?: string;
+  eligible?: boolean;
+  coinsRequested?: number;
+  xpRequested?: number;
+  walletCoins?: number;
 }
 
 interface BombDefusalGameProps {
@@ -79,16 +99,30 @@ export const BOMB_DECK_META: Array<{
   },
 ];
 
-
 const MAX_SHIELDS = 3;
 
-function getFuseDurationForBomb(bombNumber: number): number {
-  // Starts at 12s, scales gradually down to 6.5s for escalating tension
-  return Math.max(6.5, Number((12 - Math.floor((bombNumber - 1) / 3) * 0.8).toFixed(1)));
+type BusyKind = 'start' | 'answer' | 'next' | 'finish' | 'abandon' | null;
+
+type RetryAction =
+  | { kind: 'answer'; questionId: string; answer: BombAnswerValue }
+  | { kind: 'next'; questionId: string }
+  | { kind: 'finish' }
+  | { kind: 'abandon-exit' };
+
+interface ActionError {
+  message: string;
+  status: number | null;
+  retry: RetryAction;
 }
 
-const BATCH_SIZE = 30;
-const PREFETCH_WHEN_REMAINING = 10;
+interface Feedback {
+  outcome: 'defused' | 'wrong' | 'timeout';
+  flagged: boolean;
+  speedBonus: boolean;
+  waveJackpot: boolean;
+  gameOver: boolean;
+  explanation: string;
+}
 
 export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
   initialDeck,
@@ -98,11 +132,13 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
 }) => {
   const [deckKey, setDeckKey] = useState<BombDeckKey>(initialDeck);
   const [gameState, setGameState] = useState<'LOADING' | 'PLAYING' | 'GAME_OVER' | 'ERROR'>('LOADING');
-  const [queue, setQueue] = useState<BombStatement[]>([]);
+  const [currentBomb, setCurrentBomb] = useState<BombRunStatement | null>(null);
+  const [pendingBomb, setPendingBomb] = useState<BombRunStatement | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<ActionError | null>(null);
   const [cycleNotice, setCycleNotice] = useState<string | null>(null);
   const [poolInfo, setPoolInfo] = useState<{ poolSize: number; seenInCycle: number } | null>(null);
-  const [qIdx, setQIdx] = useState(0);
+  const [rewardRules, setRewardRules] = useState<BombRewardRules>(DEFAULT_BOMB_REWARD_RULES);
   const [shields, setShields] = useState(MAX_SHIELDS);
   const [defusedCount, setDefusedCount] = useState(0);
   const [attemptedCount, setAttemptedCount] = useState(0);
@@ -112,83 +148,111 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
   const [wavesCleared, setWavesCleared] = useState(0);
   const [fuseMax, setFuseMax] = useState(12);
   const [fuseLeft, setFuseLeft] = useState(12);
-  const [baseCoinsAcc, setBaseCoinsAcc] = useState(0);
-  const [speedCoinsAcc, setSpeedCoinsAcc] = useState(0);
-  const [comboCoinsAcc, setComboCoinsAcc] = useState(0);
-  const [waveCoinsAcc, setWaveCoinsAcc] = useState(0);
-  const [xpAcc, setXpAcc] = useState(0);
-  const [feedback, setFeedback] = useState<{
-    outcome: 'defused' | 'wrong' | 'timeout';
-    coinsDelta: number;
-    speedBonus: boolean;
-    waveJackpot: boolean;
-    explanation: string;
-  } | null>(null);
+  const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [summary, setSummary] = useState<BombRunSummary | null>(null);
   const [finalResult, setFinalResult] = useState<BombDefusalResult | null>(null);
+  const [busy, setBusy] = useState<BusyKind>('start');
+  const [confirmExit, setConfirmExit] = useState(false);
   const [bannerImgFailed, setBannerImgFailed] = useState(false);
 
-  const startedAtMsRef = useRef<number>(Date.now());
+  const runIdRef = useRef<string | null>(null);
+  const activeRunRef = useRef<boolean>(false);
+  const summaryRef = useRef<BombRunSummary | null>(null);
   const submittedRef = useRef<boolean>(false);
-  const seenIdsRef = useRef<Set<string>>(new Set());
-  const fetchingRef = useRef<boolean>(false);
   const runTokenRef = useRef<number>(0);
+  const busyRef = useRef<BusyKind>('start');
+  const feedbackRef = useRef<Feedback | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
+  const onExitRef = useRef(onExit);
+  onExitRef.current = onExit;
+
+  const setBusyBoth = useCallback((next: BusyKind) => {
+    busyRef.current = next;
+    setBusy(next);
+  }, []);
+
+  const setFeedbackBoth = useCallback((next: Feedback | null) => {
+    feedbackRef.current = next;
+    setFeedback(next);
+  }, []);
 
   const currentDeckMeta = useMemo(
     () => BOMB_DECK_META.find((d) => d.key === deckKey) ?? BOMB_DECK_META[0],
     [deckKey]
   );
 
-  const currentBomb = queue[qIdx] ?? null;
+  const toActionError = useCallback((err: unknown, retry: RetryAction): ActionError => {
+    if (err instanceof BombRunError) {
+      return { message: err.message, status: err.status, retry };
+    }
+    return {
+      message: err instanceof Error ? err.message : 'เชื่อมต่อเซิร์ฟเวอร์เกมไม่สำเร็จ กรุณาลองใหม่',
+      status: null,
+      retry,
+    };
+  }, []);
 
-  const loadBatch = useCallback(
-    async (targetDeck: BombDeckKey, append: boolean, token: number): Promise<boolean> => {
-      if (fetchingRef.current) return false;
-      fetchingRef.current = true;
-      try {
-        const batch = await fetchBombStatements(
-          targetDeck,
-          BATCH_SIZE,
-          Array.from(seenIdsRef.current)
-        );
-        if (runTokenRef.current !== token) return false;
-        const fresh = batch.statements.filter((st) => !seenIdsRef.current.has(st.id));
-        fresh.forEach((st) => seenIdsRef.current.add(st.id));
-        setPoolInfo({ poolSize: batch.poolSize, seenInCycle: batch.seenInCycle });
-        if (batch.cycleReset) {
-          setCycleNotice(
-            'เล่นครบคลังเด็คนี้แล้ว! เริ่มรอบคลังใหม่ให้ โดยเว้นข้อที่เพิ่งเล่นไม่ให้ซ้ำทันที'
-          );
-        }
-        if (append) {
-          setQueue((prev) => [...prev, ...fresh]);
-        } else {
-          setQueue(fresh);
-          setQIdx(0);
-        }
-        return fresh.length > 0;
-      } catch (err) {
-        if (runTokenRef.current === token && !append) {
-          setLoadError(
-            err instanceof Error ? err.message : 'โหลดคำถามจากคลังข้อสอบไม่สำเร็จ'
-          );
-          setGameState('ERROR');
-        }
-        return false;
-      } finally {
-        fetchingRef.current = false;
-      }
-    },
-    []
-  );
+  /** แสดงสรุปจากเซิร์ฟเวอร์และรายงานผลจริงให้หน้าลานเกมครั้งเดียว */
+  const showSummary = useCallback((sum: BombRunSummary) => {
+    summaryRef.current = sum;
+    setSummary(sum);
+    activeRunRef.current = false;
+    const deckMeta = BOMB_DECK_META.find((d) => d.key === sum.deck) ?? BOMB_DECK_META[0];
+    const res: BombDefusalResult = {
+      deckKey: sum.deck,
+      deckTitleTh: deckMeta.titleTh,
+      defusedCount: sum.defused,
+      totalAttempted: sum.attempted,
+      maxCombo: sum.maxCombo,
+      wavesCleared: sum.wavesCleared,
+      speedDefuses: sum.speedDefuses,
+      activeSec: Math.max(0, Math.round(sum.durationSec)),
+      coinsEarned: sum.coinsGranted,
+      xpEarned: sum.xpGranted,
+      coinBreakdown: [
+        {
+          label:
+            sum.rewardNoteTh ||
+            `รางวัลกู้ระเบิดจากเซิร์ฟเวอร์ (กู้สำเร็จ ${sum.defused} ลูก)`,
+          coins: sum.coinsGranted,
+        },
+      ],
+      runId: sum.runId,
+      rewardNoteTh: sum.rewardNoteTh,
+      eligible: sum.eligible,
+      coinsRequested: sum.coinsRequested,
+      xpRequested: sum.xpRequested,
+      walletCoins:
+        sum.wallet && typeof sum.wallet.coins === 'number' ? sum.wallet.coins : undefined,
+    };
+    setFinalResult(res);
+    setConfirmExit(false);
+    setActionError(null);
+    setGameState('GAME_OVER');
+    if (!submittedRef.current) {
+      submittedRef.current = true;
+      if (sum.defused >= 5) playVictoryFanfare();
+      onCompleteRef.current(res);
+    }
+  }, []);
 
   const startFreshRun = useCallback(
     (targetDeck: BombDeckKey) => {
       const token = runTokenRef.current + 1;
       runTokenRef.current = token;
-      seenIdsRef.current = new Set();
+      // รอบเดิมที่ยังค้างอยู่ (เปลี่ยนเด็คกลางรอบ) ให้ยกเลิกบนเซิร์ฟเวอร์ก่อน
+      if (activeRunRef.current && runIdRef.current) {
+        void abandonBombRun(runIdRef.current).catch(() => undefined);
+      }
+      runIdRef.current = null;
+      activeRunRef.current = false;
+      summaryRef.current = null;
+      submittedRef.current = false;
       setDeckKey(targetDeck);
-      setQueue([]);
-      setQIdx(0);
+      setCurrentBomb(null);
+      setPendingBomb(null);
       setShields(MAX_SHIELDS);
       setDefusedCount(0);
       setAttemptedCount(0);
@@ -198,185 +262,163 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
       setWavesCleared(0);
       setFuseMax(12);
       setFuseLeft(12);
-      setBaseCoinsAcc(0);
-      setSpeedCoinsAcc(0);
-      setComboCoinsAcc(0);
-      setWaveCoinsAcc(0);
-      setXpAcc(0);
-      setFeedback(null);
+      setFeedbackBoth(null);
+      setSummary(null);
       setFinalResult(null);
       setLoadError(null);
+      setActionError(null);
       setCycleNotice(null);
-      startedAtMsRef.current = Date.now();
-      submittedRef.current = false;
+      setConfirmExit(false);
+      setBusyBoth('start');
       setGameState('LOADING');
-      void loadBatch(targetDeck, false, token).then((ok) => {
-        if (runTokenRef.current !== token) return;
-        if (ok) {
+      void startBombRun(targetDeck)
+        .then((run) => {
+          if (runTokenRef.current !== token || !mountedRef.current) {
+            // ออกจากหน้านี้ไประหว่างเริ่มรอบ: ยกเลิกรอบที่เพิ่งสร้างทิ้ง
+            void abandonBombRun(run.runId).catch(() => undefined);
+            return;
+          }
+          runIdRef.current = run.runId;
+          activeRunRef.current = true;
+          setRewardRules(run.rewardRules);
+          setCurrentBomb(run.statement);
+          setShields(run.shields);
+          setCombo(run.combo);
+          setDefusedCount(run.defused);
+          setAttemptedCount(run.attempted);
+          setFuseMax(run.fuseSec);
+          setFuseLeft(run.fuseSec);
+          setPoolInfo({ poolSize: run.poolSize, seenInCycle: run.seenInCycle });
+          if (run.cycleReset) {
+            setCycleNotice(
+              'เล่นครบคลังเด็คนี้แล้ว! เริ่มรอบคลังใหม่ให้ โดยเว้นข้อที่เพิ่งเล่นไม่ให้ซ้ำทันที'
+            );
+          }
+          setBusyBoth(null);
           playPowerUpSound();
           playMatchStartSound();
           setGameState('PLAYING');
-        }
-      });
+        })
+        .catch((err: unknown) => {
+          if (runTokenRef.current !== token || !mountedRef.current) return;
+          setBusyBoth(null);
+          setLoadError(
+            err instanceof Error ? err.message : 'เริ่มรอบกู้ระเบิดบนเซิร์ฟเวอร์ไม่สำเร็จ'
+          );
+          setGameState('ERROR');
+        });
     },
-    [loadBatch]
+    [setBusyBoth, setFeedbackBoth]
   );
 
+  // เริ่มรอบเซิร์ฟเวอร์เมื่อเข้าหน้าและเมื่อเด็คเปลี่ยน
   useEffect(() => {
+    mountedRef.current = true;
     startFreshRun(initialDeck);
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialDeck]);
+
+  // ออกจากหน้านี้โดยรอบยังค้าง: ยกเลิกรอบแบบไม่รับรางวัล (best-effort)
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+      if (activeRunRef.current && runIdRef.current && !summaryRef.current) {
+        void abandonBombRun(runIdRef.current).catch(() => undefined);
+        activeRunRef.current = false;
+      }
+    };
   }, []);
 
-  // Prefetch the next batch before the queue runs dry (no repeats: the
-  // server excludes everything this user has seen in the deck cycle).
-  useEffect(() => {
-    if (gameState !== 'PLAYING') return;
-    if (queue.length - qIdx <= PREFETCH_WHEN_REMAINING) {
-      void loadBatch(deckKey, true, runTokenRef.current);
-    }
-  }, [gameState, queue.length, qIdx, deckKey, loadBatch]);
-
-  const finishRun = useCallback(
-    (snapshot: {
-      defused: number;
-      attempted: number;
-      maxComboVal: number;
-      waves: number;
-      speeds: number;
-      baseCoins: number;
-      speedCoins: number;
-      comboCoins: number;
-      waveCoins: number;
-      totalXp: number;
-    }) => {
-      if (submittedRef.current) return;
-      submittedRef.current = true;
-
-      const activeSec = Math.max(5, Math.round((Date.now() - startedAtMsRef.current) / 1000));
-      const breakdown: CoinBreakdownItem[] = [];
-      if (snapshot.baseCoins > 0) {
-        breakdown.push({
-          label: `กู้ระเบิดสำเร็จ (${snapshot.defused} ลูก)`,
-          coins: snapshot.baseCoins,
-        });
-      }
-      if (snapshot.speedCoins > 0) {
-        breakdown.push({
-          label: `โบนัสกู้ไวสายฟ้า (${snapshot.speeds} ครั้ง)`,
-          coins: snapshot.speedCoins,
-        });
-      }
-      if (snapshot.comboCoins > 0) {
-        breakdown.push({
-          label: `โบนัสคอมโบต่อเนื่อง (สูงสุด x${snapshot.maxComboVal})`,
-          coins: snapshot.comboCoins,
-        });
-      }
-      if (snapshot.waveCoins > 0) {
-        breakdown.push({
-          label: `แจ็กพอตผ่านเวฟ (${snapshot.waves} เวฟ)`,
-          coins: snapshot.waveCoins,
-        });
-      }
-      const totalCoins =
-        snapshot.baseCoins + snapshot.speedCoins + snapshot.comboCoins + snapshot.waveCoins;
-
-      const res: BombDefusalResult = {
-        deckKey,
-        deckTitleTh: currentDeckMeta.titleTh,
-        defusedCount: snapshot.defused,
-        totalAttempted: snapshot.attempted,
-        maxCombo: snapshot.maxComboVal,
-        wavesCleared: snapshot.waves,
-        speedDefuses: snapshot.speeds,
-        activeSec,
-        coinsEarned: 0, // โหมดฝึกซ้อม: ไม่ได้เหรียญ/XP
-        xpEarned: 0,
-        coinBreakdown: [],
-      };
-      setFinalResult(res);
-      setGameState('GAME_OVER');
-      if (snapshot.defused >= 5) {
-        playVictoryFanfare();
-      }
-      onComplete(res);
-    },
-    [currentDeckMeta.titleTh, deckKey, onComplete]
-  );
-
   const handleAnswer = useCallback(
-    (pickedTrue: boolean | 'TIMEOUT') => {
-      if (gameState !== 'PLAYING' || !currentBomb || feedback) return;
-
-      const isTimeout = pickedTrue === 'TIMEOUT';
-      const isCorrect = !isTimeout && pickedTrue === currentBomb.isTrue;
-      const nextAttempted = attemptedCount + 1;
-      setAttemptedCount(nextAttempted);
-
-      if (isCorrect) {
-        const nextDefused = defusedCount + 1;
-        const nextCombo = combo + 1;
-        const nextMaxCombo = Math.max(maxCombo, nextCombo);
-        const isSpeed = fuseLeft >= fuseMax * 0.45;
-        const isWaveClear = nextDefused % 5 === 0;
-
-        const baseGain = 8;
-        const speedGain = isSpeed ? 6 : 0;
-        const comboGain = nextCombo >= 3 ? Math.min(14, nextCombo * 2) : 0;
-        const waveGain = isWaveClear ? 30 : 0;
-        const xpGain = 12 + (isSpeed ? 5 : 0) + (isWaveClear ? 25 : 0);
-
-        setDefusedCount(nextDefused);
-        setCombo(nextCombo);
-        setMaxCombo(nextMaxCombo);
-        if (isSpeed) setSpeedDefuses((s) => s + 1);
-        if (isWaveClear) {
-          setWavesCleared((w) => w + 1);
-          setShields((sh) => Math.min(MAX_SHIELDS, sh + 1));
+    async (picked: boolean | 'timeout') => {
+      const runId = runIdRef.current;
+      if (
+        !runId ||
+        !currentBomb ||
+        feedbackRef.current ||
+        busyRef.current ||
+        actionError ||
+        summaryRef.current
+      ) {
+        return;
+      }
+      const questionId = currentBomb.id;
+      const prevSpeed = speedDefuses;
+      const prevWaves = wavesCleared;
+      setConfirmExit(false);
+      setBusyBoth('answer');
+      try {
+        const verdict = await answerBombRun(runId, questionId, picked);
+        if (!mountedRef.current || runIdRef.current !== runId) return;
+        setShields(verdict.shields);
+        setCombo(verdict.combo);
+        setMaxCombo(verdict.maxCombo);
+        setDefusedCount(verdict.defused);
+        setAttemptedCount(verdict.attempted);
+        setSpeedDefuses(verdict.speedDefuses);
+        setWavesCleared(verdict.wavesCleared);
+        setPoolInfo({ poolSize: verdict.poolSize, seenInCycle: verdict.seenInCycle });
+        if (verdict.cycleReset) {
+          setCycleNotice(
+            'เล่นครบคลังเด็คนี้แล้ว! เริ่มรอบคลังใหม่ให้ โดยเว้นข้อที่เพิ่งเล่นไม่ให้ซ้ำทันที'
+          );
         }
-
-        setBaseCoinsAcc((c) => c + baseGain);
-        setSpeedCoinsAcc((c) => c + speedGain);
-        setComboCoinsAcc((c) => c + comboGain);
-        setWaveCoinsAcc((c) => c + waveGain);
-        setXpAcc((x) => x + xpGain);
-
-        if (isWaveClear) {
-          playDefuseSuccessSound();
+        setPendingBomb(verdict.nextStatement);
+        if (verdict.summary) {
+          summaryRef.current = verdict.summary;
+          setSummary(verdict.summary);
+          activeRunRef.current = false;
+        }
+        const speedBonus = verdict.speedDefuses > prevSpeed;
+        const waveJackpot = verdict.wavesCleared > prevWaves;
+        if (verdict.outcome === 'defused') {
+          if (waveJackpot) {
+            playDefuseSuccessSound();
+          } else {
+            playCorrectChime(Math.max(1, verdict.combo));
+            if (verdict.combo >= 3) playStreakSound(verdict.combo);
+          }
         } else {
-          playCorrectChime(nextCombo);
-          if (nextCombo >= 3) playStreakSound(nextCombo);
+          if (verdict.outcome === 'timeout') playTimeoutSound();
+          playWrongBuzz();
+          playDefuseFailSound();
         }
-
-        setFeedback({
-          outcome: 'defused',
-          coinsDelta: baseGain + speedGain + comboGain + waveGain,
-          speedBonus: isSpeed,
-          waveJackpot: isWaveClear,
-          explanation: currentBomb.explanationTh,
+        setFeedbackBoth({
+          outcome: verdict.outcome,
+          flagged: verdict.flagged,
+          speedBonus,
+          waveJackpot,
+          gameOver: verdict.gameOver,
+          explanation: verdict.explanationTh,
         });
-      } else {
-        const nextShields = Math.max(0, shields - 1);
-        setShields(nextShields);
-        setCombo(0);
-        setXpAcc((x) => x + 2);
-        if (isTimeout) playTimeoutSound();
-        playDefuseFailSound();
-        setFeedback({
-          outcome: isTimeout ? 'timeout' : 'wrong',
-          coinsDelta: 0,
-          speedBonus: false,
-          waveJackpot: false,
-          explanation: currentBomb.explanationTh,
-        });
+      } catch (err) {
+        if (!mountedRef.current || runIdRef.current !== runId) return;
+        // รอบยังอยู่บนเซิร์ฟเวอร์ กดลองส่งคำตอบเดิมซ้ำได้ ชนวนหยุดแสดงระหว่างรอ
+        setActionError(
+          toActionError(err, { kind: 'answer', questionId, answer: picked })
+        );
+      } finally {
+        if (mountedRef.current && runIdRef.current === runId) setBusyBoth(null);
       }
     },
-    [attemptedCount, combo, currentBomb, defusedCount, feedback, fuseLeft, fuseMax, gameState, maxCombo, shields]
+    [
+      actionError,
+      currentBomb,
+      setBusyBoth,
+      setFeedbackBoth,
+      speedDefuses,
+      toActionError,
+      wavesCleared,
+    ]
   );
 
-  // Smooth 100ms fuse countdown ticker
+  const handleAnswerRef = useRef(handleAnswer);
+  handleAnswerRef.current = handleAnswer;
+
+  // ชนวนฝั่งจอเป็นเพียงภาพแสดงผล เซิร์ฟเวอร์เป็นผู้ตัดสินเวลา
+  // หยุดเดินระหว่างรอคำตัดสิน/รอส่งซ้ำ เพื่อไม่ให้ตัวเลขวิ่งหนีผู้เล่น
   useEffect(() => {
-    if (gameState !== 'PLAYING' || feedback) return;
+    if (gameState !== 'PLAYING' || !currentBomb || feedback || busy || actionError) return;
     const id = window.setInterval(() => {
       setFuseLeft((prev) => {
         const next = Math.max(0, Number((prev - 0.1).toFixed(1)));
@@ -384,100 +426,174 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
           playTickUrgent();
         }
         if (next <= 0) {
-          window.setTimeout(() => handleAnswer('TIMEOUT'), 0);
+          window.setTimeout(() => void handleAnswerRef.current('timeout'), 0);
           return 0;
         }
         return next;
       });
     }, 100);
     return () => window.clearInterval(id);
-  }, [gameState, feedback, handleAnswer]);
+  }, [gameState, currentBomb, feedback, busy, actionError]);
 
-  const handleNextBomb = useCallback(() => {
-    if (shields <= 0) {
-      finishRun({
-        defused: defusedCount,
-        attempted: attemptedCount,
-        maxComboVal: maxCombo,
-        waves: wavesCleared,
-        speeds: speedDefuses,
-        baseCoins: baseCoinsAcc,
-        speedCoins: speedCoinsAcc,
-        comboCoins: comboCoinsAcc,
-        waveCoins: waveCoinsAcc,
-        totalXp: xpAcc,
-      });
+  const handleFinish = useCallback(async () => {
+    if (summaryRef.current) {
+      showSummary(summaryRef.current);
       return;
     }
-
-    const nextIdx = qIdx + 1;
-    if (nextIdx >= queue.length) {
-      // Queue drained while a prefetch is in flight: wait for fresh,
-      // never-seen statements instead of reshuffling old ones.
-      setGameState('LOADING');
-      void loadBatch(deckKey, true, runTokenRef.current).then((ok) => {
-        if (ok) {
-          setQIdx(nextIdx);
-          setGameState('PLAYING');
-        }
-      });
-    } else {
-      setQIdx(nextIdx);
+    const runId = runIdRef.current;
+    if (!runId || busyRef.current) return;
+    setConfirmExit(false);
+    setBusyBoth('finish');
+    try {
+      const { summary: sum } = await finishBombRun(runId);
+      if (!mountedRef.current || runIdRef.current !== runId) return;
+      showSummary(sum);
+    } catch (err) {
+      if (!mountedRef.current || runIdRef.current !== runId) return;
+      setActionError(toActionError(err, { kind: 'finish' }));
+    } finally {
+      if (mountedRef.current && runIdRef.current === runId) setBusyBoth(null);
     }
-    const nextFuse = getFuseDurationForBomb(attemptedCount + 1);
-    setFuseMax(nextFuse);
-    setFuseLeft(nextFuse);
-    setFeedback(null);
+  }, [setBusyBoth, showSummary, toActionError]);
+
+  const handleAbandonAndExit = useCallback(async () => {
+    const runId = runIdRef.current;
+    if (!runId || !activeRunRef.current || summaryRef.current) {
+      onExitRef.current();
+      return;
+    }
+    if (busyRef.current) return;
+    setConfirmExit(false);
+    setBusyBoth('abandon');
+    try {
+      await abandonBombRun(runId);
+      activeRunRef.current = false;
+      if (mountedRef.current) onExitRef.current();
+    } catch (err) {
+      if (!mountedRef.current || runIdRef.current !== runId) return;
+      setActionError(toActionError(err, { kind: 'abandon-exit' }));
+    } finally {
+      if (mountedRef.current && runIdRef.current === runId) setBusyBoth(null);
+    }
+  }, [setBusyBoth, toActionError]);
+
+  const handleNextBomb = useCallback(async () => {
+    if (busyRef.current || actionError) return;
+    if (feedback?.gameOver || summaryRef.current) {
+      if (summaryRef.current) {
+        showSummary(summaryRef.current);
+      } else {
+        // เกมจบแต่ยังไม่มีสรุป: ขอสรุปจากเซิร์ฟเวอร์ผ่าน finish
+        void handleFinish();
+      }
+      return;
+    }
+    const runId = runIdRef.current;
+    if (!runId) return;
+    if (!pendingBomb) {
+      // ไม่มีข้อถัดไป (คลังหมด/เซิร์ฟเวอร์ไม่ส่งต่อ) จบรอบรับสรุปเลย
+      void handleFinish();
+      return;
+    }
+    const nextStatement = pendingBomb;
+    setBusyBoth('next');
+    try {
+      const { fuseSec } = await nextBombRun(runId, nextStatement.id);
+      if (!mountedRef.current || runIdRef.current !== runId) return;
+      setCurrentBomb(nextStatement);
+      setPendingBomb(null);
+      setFuseMax(fuseSec);
+      setFuseLeft(fuseSec);
+      setFeedbackBoth(null);
+    } catch (err) {
+      if (!mountedRef.current || runIdRef.current !== runId) return;
+      setActionError(
+        toActionError(err, { kind: 'next', questionId: nextStatement.id })
+      );
+    } finally {
+      if (mountedRef.current && runIdRef.current === runId) setBusyBoth(null);
+    }
   }, [
-    attemptedCount,
-    baseCoinsAcc,
-    comboCoinsAcc,
-    deckKey,
-    defusedCount,
-    finishRun,
-    maxCombo,
-    qIdx,
-    queue.length,
-    loadBatch,
-    shields,
-    speedCoinsAcc,
-    speedDefuses,
-    waveCoinsAcc,
-    wavesCleared,
-    xpAcc,
+    actionError,
+    feedback,
+    handleFinish,
+    pendingBomb,
+    setBusyBoth,
+    setFeedbackBoth,
+    showSummary,
+    toActionError,
   ]);
+
+  const handleNextBombRef = useRef(handleNextBomb);
+  handleNextBombRef.current = handleNextBomb;
+
+  const handleRetry = useCallback(() => {
+    if (!actionError || busyRef.current) return;
+    const retry = actionError.retry;
+    setActionError(null);
+    if (retry.kind === 'answer') {
+      // ส่งคำตอบเดิมซ้ำ: actionError เพิ่งถูกล้าง แต่ state ยังไม่ทันอัปเดต
+      // จึงเรียกผ่าน setTimeout ให้ guard ใน handleAnswer เห็นค่าใหม่
+      window.setTimeout(() => void handleAnswerRef.current(retry.answer), 0);
+    } else if (retry.kind === 'next') {
+      window.setTimeout(() => void handleNextBombRef.current(), 0);
+    } else if (retry.kind === 'finish') {
+      void handleFinish();
+    } else {
+      void handleAbandonAndExit();
+    }
+  }, [actionError, handleAbandonAndExit, handleFinish]);
+
+  const handleExitRequest = useCallback(() => {
+    if (busyRef.current) return;
+    if (summaryRef.current) {
+      showSummary(summaryRef.current);
+      return;
+    }
+    if (attemptedCount > 0) {
+      setConfirmExit(true);
+    } else {
+      void handleAbandonAndExit();
+    }
+  }, [attemptedCount, handleAbandonAndExit, showSummary]);
 
   // Keyboard shortcuts: 1/T/ArrowLeft = TRUE, 2/F/ArrowRight = FALSE, Enter = Next
   useEffect(() => {
     if (gameState !== 'PLAYING') return;
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (confirmExit) {
+        if (e.key === 'Escape') setConfirmExit(false);
+        return;
+      }
+      if (busy || actionError) return;
       if (!feedback) {
         if (e.key === '1' || e.key === 't' || e.key === 'T' || e.key === 'ArrowLeft') {
           e.preventDefault();
-          handleAnswer(true);
+          void handleAnswer(true);
         } else if (e.key === '2' || e.key === 'f' || e.key === 'F' || e.key === 'ArrowRight') {
           e.preventDefault();
-          handleAnswer(false);
+          void handleAnswer(false);
         }
       } else if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        handleNextBomb();
+        void handleNextBomb();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [feedback, gameState, handleAnswer, handleNextBomb]);
+  }, [actionError, busy, confirmExit, feedback, gameState, handleAnswer, handleNextBomb]);
 
-  const totalRunCoins = baseCoinsAcc + speedCoinsAcc + comboCoinsAcc + waveCoinsAcc;
   const fusePct = Math.max(0, Math.min(100, (fuseLeft / Math.max(1, fuseMax)) * 100));
+  const speedZone = fuseLeft >= fuseMax * 0.45;
 
   if (gameState === 'LOADING') {
     return (
       <div className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-8 text-center">
-        <div className="text-base font-bold text-slate-900">กำลังโหลดคำถามจากคลังข้อสอบหลัก…</div>
+        <div className="text-base font-bold text-slate-900">กำลังเริ่มรอบกู้ระเบิดบนเซิร์ฟเวอร์…</div>
         <p className="mt-2 text-sm text-slate-600">
           เซิร์ฟเวอร์เลือกข้อที่ยังไม่เคยเล่นในเด็คนี้ให้ ไม่ซ้ำจนกว่าจะหมดคลัง
+          รางวัลสูงสุด {rewardRules.maxCoinsPerRun} เหรียญ และ {rewardRules.maxXpPerRun} XP ต่อรอบ
         </p>
       </div>
     );
@@ -486,7 +602,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
   if (gameState === 'ERROR') {
     return (
       <div className="mx-auto max-w-2xl rounded-2xl border border-rose-200 bg-rose-50 p-8 text-center">
-        <div className="text-base font-bold text-rose-800">โหลดคำถามไม่สำเร็จ</div>
+        <div className="text-base font-bold text-rose-800">เริ่มรอบกู้ระเบิดไม่สำเร็จ</div>
         <p className="mt-2 text-sm text-rose-700">{loadError ?? 'กรุณาลองใหม่อีกครั้ง'}</p>
         <div className="mt-5 flex flex-wrap justify-center gap-3">
           <button
@@ -494,7 +610,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
             onClick={() => startFreshRun(deckKey)}
             className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
           >
-            <RotateCcw className="h-4 w-4" /> ลองโหลดใหม่
+            <RotateCcw className="h-4 w-4" /> ลองเริ่มรอบใหม่
           </button>
           <button
             type="button"
@@ -508,11 +624,14 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
     );
   }
 
-  if (gameState === 'GAME_OVER' && finalResult) {
+  if (gameState === 'GAME_OVER' && finalResult && summary) {
     const accuracy =
-      finalResult.totalAttempted > 0
-        ? Math.round((finalResult.defusedCount / finalResult.totalAttempted) * 100)
+      summary.attempted > 0
+        ? Math.round((summary.defused / summary.attempted) * 100)
         : 0;
+    const capped =
+      summary.coinsRequested > summary.coinsGranted ||
+      summary.xpRequested > summary.xpGranted;
 
     return (
       <div className="mx-auto max-w-2xl space-y-5">
@@ -552,13 +671,40 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">โหมดฝึกซ้อม</div>
-              <div className="mt-0.5 font-mono text-sm font-bold text-amber-700 tabular-nums">
-                ไม่ได้เหรียญ/XP
+              <div className="text-xs text-slate-500">ผ่านเวฟ</div>
+              <div className="mt-0.5 font-mono text-lg font-bold text-amber-700 tabular-nums">
+                {finalResult.wavesCleared} เวฟ
               </div>
             </div>
           </div>
 
+          <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-center">
+            <div className="text-xs font-semibold text-amber-800">รางวัลจากเซิร์ฟเวอร์รอบนี้</div>
+            <div className="mt-1 flex flex-wrap items-center justify-center gap-x-5 gap-y-1 font-mono text-xl font-bold tabular-nums">
+              <span className="inline-flex items-center gap-1.5 text-amber-700">
+                <Coins className="h-5 w-5" />+{summary.coinsGranted} เหรียญ
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-indigo-700">
+                <Zap className="h-5 w-5" />+{summary.xpGranted} XP
+              </span>
+            </div>
+            {summary.rewardNoteTh && (
+              <p className="mt-2 text-sm leading-relaxed text-amber-900">{summary.rewardNoteTh}</p>
+            )}
+            {capped && (
+              <p className="mt-1 text-xs text-amber-800">
+                คะแนนรอบนี้คิดเป็น {summary.coinsRequested} เหรียญ / {summary.xpRequested} XP
+                แต่ได้รับตามเพดานรางวัล (สูงสุด {rewardRules.maxCoinsPerRun} เหรียญ และ{' '}
+                {rewardRules.maxXpPerRun} XP ต่อรอบ เหรียญโหมดนี้สูงสุด{' '}
+                {rewardRules.bombCoinDailyCap} เหรียญต่อวัน)
+              </p>
+            )}
+            {!summary.eligible && !summary.rewardNoteTh && (
+              <p className="mt-1 text-xs text-amber-800">
+                รอบนี้ยังไม่ถึงเกณฑ์รับรางวัล (กู้สำเร็จอย่างน้อย {rewardRules.minDefused} ลูก)
+              </p>
+            )}
+          </div>
 
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
@@ -587,31 +733,28 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
       {/* Compact Arcade HUD Bar */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 text-white">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => {
-              if (attemptedCount > 0) {
-                finishRun({
-                  defused: defusedCount,
-                  attempted: attemptedCount,
-                  maxComboVal: maxCombo,
-                  waves: wavesCleared,
-                  speeds: speedDefuses,
-                  baseCoins: baseCoinsAcc,
-                  speedCoins: speedCoinsAcc,
-                  comboCoins: comboCoinsAcc,
-                  waveCoins: waveCoinsAcc,
-                  totalXp: xpAcc,
-                });
-              } else {
-                onExit();
-              }
-            }}
-            className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 whitespace-nowrap"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            {attemptedCount > 0 ? 'จบรอบฝึกซ้อม' : 'ออก'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExitRequest}
+              disabled={busy !== null}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              ออก
+            </button>
+            {attemptedCount > 0 && !summary && (
+              <button
+                type="button"
+                onClick={() => void handleFinish()}
+                disabled={busy !== null}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-500 bg-amber-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Coins className="h-3.5 w-3.5" />
+                {busy === 'finish' ? 'กำลังสรุปรางวัล…' : 'จบรอบและรับรางวัล'}
+              </button>
+            )}
+          </div>
 
           <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
             <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
@@ -628,7 +771,8 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
             </div>
             <div className="flex items-center gap-1.5 font-mono font-bold text-amber-300">
               <Coins className="h-4 w-4" />
-              โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP
+              รางวัลสูงสุด {rewardRules.maxCoinsPerRun} เหรียญ/รอบ · XP สูงสุด{' '}
+              {rewardRules.maxXpPerRun}
             </div>
           </div>
         </div>
@@ -637,27 +781,122 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
         <div className="mt-4">
           <div className="mb-1.5 flex items-center justify-between text-xs tabular-nums">
             <span className="font-semibold text-slate-200">
-              ชนวนระเบิดลูกที่ {attemptedCount + 1} · {currentDeckMeta.titleTh}
+              ชนวนระเบิดลูกที่ {attemptedCount + (feedback ? 0 : 1)} · {currentDeckMeta.titleTh}
             </span>
             <span
               className={`inline-flex items-center gap-1 font-mono font-bold ${
-                fuseLeft <= 3 ? 'text-rose-400' : fuseLeft >= fuseMax * 0.45 ? 'text-emerald-300' : 'text-amber-300'
+                fuseLeft <= 3 ? 'text-rose-400' : speedZone ? 'text-emerald-300' : 'text-amber-300'
               }`}
             >
               <Timer className="h-3.5 w-3.5" />
-              {fuseLeft.toFixed(1)} วิ {fuseLeft >= fuseMax * 0.45 && !feedback ? '· ช่วงกู้ไวสายฟ้า' : ''}
+              {busy === 'answer'
+                ? 'กำลังรอเซิร์ฟเวอร์ตัดสิน…'
+                : `${fuseLeft.toFixed(1)} วิ${speedZone && !feedback ? ' · ช่วงกู้ไวสายฟ้า' : ''}`}
             </span>
           </div>
           <div className="h-3 w-full overflow-hidden rounded-full bg-slate-800">
             <div
               className={`h-full transition-all duration-100 ${
-                fuseLeft <= 3 ? 'bg-rose-500' : fuseLeft >= fuseMax * 0.45 ? 'bg-emerald-500' : 'bg-amber-400'
+                fuseLeft <= 3 ? 'bg-rose-500' : speedZone ? 'bg-emerald-500' : 'bg-amber-400'
               }`}
               style={{ width: `${fusePct}%` }}
             />
           </div>
         </div>
       </div>
+
+      {confirmExit && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ยืนยันการออกจากรอบกู้ระเบิด"
+          className="rounded-2xl border border-amber-300 bg-amber-50 p-5"
+        >
+          <div className="text-base font-bold text-amber-900">ออกจากรอบกู้ระเบิด?</div>
+          <p className="mt-1 text-sm leading-relaxed text-amber-900">
+            ตอนนี้กู้สำเร็จ {defusedCount} ลูก จาก {attemptedCount} ลูก
+            {defusedCount >= rewardRules.minDefused
+              ? ' ถึงเกณฑ์รับรางวัลแล้ว กดจบรอบเพื่อรับเหรียญ/XP ตามที่เซิร์ฟเวอร์คำนวณ'
+              : ` ยังไม่ถึงเกณฑ์รับรางวัล (ต้องกู้สำเร็จอย่างน้อย ${rewardRules.minDefused} ลูก)`}
+            {!feedback && ' ชนวนลูกปัจจุบันยังเดินอยู่ระหว่างเลือก'}
+          </p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() => void handleFinish()}
+              disabled={busy !== null}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Coins className="h-4 w-4" />
+              จบรอบและรับรางวัล
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleAbandonAndExit()}
+              disabled={busy !== null}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-rose-300 bg-white px-5 py-2.5 text-sm font-bold text-rose-700 hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <LogOut className="h-4 w-4" />
+              ออกโดยไม่รับรางวัล
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmExit(false)}
+              disabled={busy !== null}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              เล่นต่อ
+            </button>
+          </div>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="rounded-2xl border border-rose-300 bg-rose-50 p-5">
+          <div className="text-base font-bold text-rose-800">เชื่อมต่อเซิร์ฟเวอร์เกมไม่สำเร็จ</div>
+          <p className="mt-1 text-sm leading-relaxed text-rose-700">{actionError.message}</p>
+          <p className="mt-1 text-xs text-rose-600">
+            รอบของคุณยังอยู่บนเซิร์ฟเวอร์ ไม่ต้องเริ่มใหม่
+            {actionError.status === 409
+              ? ' หากลองซ้ำแล้วยังไม่ผ่าน ให้กดจบรอบเพื่อซิงก์สรุปผลจากเซิร์ฟเวอร์'
+              : ' กดลองอีกครั้งเพื่อส่งรายการเดิมซ้ำ'}
+          </p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={handleRetry}
+              disabled={busy !== null}
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RotateCcw className="h-4 w-4" />
+              ลองอีกครั้ง
+            </button>
+            {actionError.retry.kind !== 'finish' && attemptedCount > 0 && !summary && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActionError(null);
+                  void handleFinish();
+                }}
+                disabled={busy !== null}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-amber-400 bg-white px-5 py-2.5 text-sm font-bold text-amber-800 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Coins className="h-4 w-4" />
+                จบรอบและซิงก์สรุปผล
+              </button>
+            )}
+            {actionError.retry.kind === 'abandon-exit' && (
+              <button
+                type="button"
+                onClick={onExit}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-300 bg-white px-5 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-50"
+              >
+                ออกเลยโดยไม่รอเซิร์ฟเวอร์
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {cycleNotice && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900">
@@ -693,7 +932,8 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/90 via-slate-950/50 to-transparent p-3 text-xs text-white">
                 <div className="font-semibold text-amber-300">{currentBomb.subjectLabel}</div>
                 <div className="text-[11px] text-slate-200">
-                  กู้ครบทุก 5 ลูก ฟื้นโล่ +1 · โหมดฝึกซ้อมไม่ได้เหรียญ/XP
+                  กู้ครบทุก 5 ลูก ฟื้นโล่ +1 · กู้อย่างน้อย {rewardRules.minDefused} ลูกจึงได้รางวัล
+                  · เหรียญโหมดนี้สูงสุด {rewardRules.bombCoinDailyCap} เหรียญ/วัน
                 </div>
               </div>
             </div>
@@ -721,16 +961,18 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
                 <div className="mt-6 grid grid-cols-2 gap-3">
                   <button
                     type="button"
-                    onClick={() => handleAnswer(true)}
-                    className="flex min-h-[64px] items-center justify-center gap-2 rounded-xl border-2 border-emerald-600 bg-emerald-600 px-4 py-3 text-base font-bold text-white transition-transform hover:bg-emerald-700 active:scale-[0.98]"
+                    onClick={() => void handleAnswer(true)}
+                    disabled={busy !== null || actionError !== null}
+                    className="flex min-h-[64px] items-center justify-center gap-2 rounded-xl border-2 border-emerald-600 bg-emerald-600 px-4 py-3 text-base font-bold text-white transition-transform hover:bg-emerald-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <Check className="h-5 w-5" />
                     จริง (TRUE)
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleAnswer(false)}
-                    className="flex min-h-[64px] items-center justify-center gap-2 rounded-xl border-2 border-rose-600 bg-rose-600 px-4 py-3 text-base font-bold text-white transition-transform hover:bg-rose-700 active:scale-[0.98]"
+                    onClick={() => void handleAnswer(false)}
+                    disabled={busy !== null || actionError !== null}
+                    className="flex min-h-[64px] items-center justify-center gap-2 rounded-xl border-2 border-rose-600 bg-rose-600 px-4 py-3 text-base font-bold text-white transition-transform hover:bg-rose-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     <X className="h-5 w-5" />
                     เท็จ (FALSE)
@@ -753,22 +995,45 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
                         : 'ตอบผิด! ระเบิดทำงาน เสียโล่ป้องกัน 1 ดวง'}
                     </div>
                   </div>
+                  {feedback.flagged && (
+                    <p className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm font-semibold text-amber-900">
+                      เซิร์ฟเวอร์ตรวจพบการตอบเร็วผิดปกติ ข้อนี้จึงไม่ถูกนับเป็นกู้สำเร็จ
+                    </p>
+                  )}
                   <p className="rounded-xl bg-slate-50 p-3.5 text-sm leading-relaxed text-slate-700">
                     {feedback.explanation}
                   </p>
                   <button
                     type="button"
-                    onClick={handleNextBomb}
-                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800"
+                    onClick={() => void handleNextBomb()}
+                    disabled={busy !== null || actionError !== null}
+                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-50"
                   >
-                    {shields <= 0 ? 'ดูสรุปผลคะแนน' : 'ลุยระเบิดลูกถัดไป (กด Enter)'}
+                    {busy === 'next'
+                      ? 'กำลังจุดชนวนลูกถัดไป…'
+                      : feedback.gameOver || shields <= 0
+                        ? 'ดูสรุปผลและรางวัล'
+                        : 'ลุยระเบิดลูกถัดไป (กด Enter)'}
                   </button>
+                  {!feedback.gameOver && !summary && attemptedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleFinish()}
+                      disabled={busy !== null || actionError !== null}
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400 bg-amber-50 px-5 py-2.5 text-sm font-bold text-amber-900 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Coins className="h-4 w-4" />
+                      {busy === 'finish' ? 'กำลังสรุปรางวัล…' : 'จบรอบและรับรางวัลเลย'}
+                    </button>
+                  )}
                 </div>
               )}
 
               {!feedback && (
                 <div className="mt-3 text-center text-[11px] text-slate-400">
-                  คีย์ลัด: กดปุ่ม 1 หรือ ← = จริง · กดปุ่ม 2 หรือ → = เท็จ
+                  {busy === 'answer'
+                    ? 'ส่งคำตอบให้เซิร์ฟเวอร์ตัดสินแล้ว รอสักครู่…'
+                    : 'คีย์ลัด: กดปุ่ม 1 หรือ ← = จริง · กดปุ่ม 2 หรือ → = เท็จ'}
                 </div>
               )}
             </div>

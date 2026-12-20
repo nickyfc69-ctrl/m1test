@@ -77,6 +77,8 @@ import {
 } from './masteryPolicyService.ts';
 import { registerPvpMatchRoutes } from './pvpMatchRoutes.ts';
 import { registerPracticeGameRoutes } from './practiceGameRoutes.ts';
+import { registerBombRunRoutes } from './bombRunRoutes.ts';
+import { registerArenaRunRoutes } from './arenaRunRoutes.ts';
 import { grantExamReward, registerEconomyRoutes } from './economyRoutes.ts';
 
 interface SecureExamRequest extends Request {
@@ -1307,6 +1309,14 @@ export function createSecureExamRouter(
   /* ==================== PRACTICE GAMES: MAIN-BANK NO-REPEAT SERVING ==================== */
 
   registerPracticeGameRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
+
+  /* ==================== BOMB DEFUSAL: SERVER-SCORED RUNS ==================== */
+
+  registerBombRunRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
+
+  /* ==================== ARENA: SERVER-SCORED BOSS/BLITZ/TOWER/MATCH ==================== */
+
+  registerArenaRunRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
 
   /* ==================== ADMIN QUESTION BANK & PHASE 5 ACADEMIC QC ENDPOINTS ==================== */
 

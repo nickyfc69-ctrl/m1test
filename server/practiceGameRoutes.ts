@@ -226,7 +226,8 @@ export function serveBombBatch(
   deck: BombDeckKey,
   count: number,
   clientSeenIds: string[] = [],
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  opts: { randomTrueFlags?: boolean } = {}
 ): BombBatchResult {
   ensurePracticeSeenTable(db);
   const subjects = BOMB_DECK_SUBJECTS[deck];
@@ -301,11 +302,19 @@ export function serveBombBatch(
   }
 
   // Balanced true/false: exactly half (rounded) true, order shuffled.
-  const trueCount = Math.floor(picked.length / 2);
-  const flags = picked.map((_, i) => i < trueCount);
-  for (let i = flags.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(rng() * (i + 1));
-    [flags[i], flags[j]] = [flags[j], flags[i]];
+  // Server-scored runs serve one statement at a time, where the balanced
+  // split would always be false (floor(1/2) = 0), so they opt into an
+  // independent ~50% coin flip per statement instead.
+  let flags: boolean[];
+  if (opts.randomTrueFlags) {
+    flags = picked.map(() => rng() < 0.5);
+  } else {
+    const trueCount = Math.floor(picked.length / 2);
+    flags = picked.map((_, i) => i < trueCount);
+    for (let i = flags.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(rng() * (i + 1));
+      [flags[i], flags[j]] = [flags[j], flags[i]];
+    }
   }
   const statements = picked.map((p, i) => buildStatement(p.row, p.choices, flags[i], rng));
 
