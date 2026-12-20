@@ -144,3 +144,159 @@
   }
 }
 
+
+/* ------------------------------------------------------------------ */
+/* Game slice animations: pop / shake / confetti / count-up            */
+/* ------------------------------------------------------------------ */
+
+@keyframes game-pop {
+  0% {
+    transform: scale(0.6);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.12);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.game-pop {
+  animation: game-pop 380ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes game-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  15% {
+    transform: translateX(-8px);
+  }
+  30% {
+    transform: translateX(7px);
+  }
+  45% {
+    transform: translateX(-6px);
+  }
+  60% {
+    transform: translateX(5px);
+  }
+  75% {
+    transform: translateX(-3px);
+  }
+  90% {
+    transform: translateX(2px);
+  }
+}
+
+.game-shake {
+  animation: game-shake 450ms ease-in-out both;
+}
+
+/*
+ * Pure-CSS confetti: apply .game-confetti to a relatively-positioned
+ * container; two pseudo-element layers of radial-gradient dots fall
+ * and sway across it. pointer-events are off so it never blocks taps.
+ */
+@keyframes game-confetti-fall {
+  0% {
+    transform: translateY(-12%) rotate(0deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(112%) rotate(24deg);
+    opacity: 0;
+  }
+}
+
+.game-confetti {
+  position: relative;
+  overflow: hidden;
+}
+
+.game-confetti::before,
+.game-confetti::after {
+  content: '';
+  position: absolute;
+  inset: -60% 0 0 0;
+  pointer-events: none;
+  background-repeat: repeat;
+  animation: game-confetti-fall 2.6s ease-in both;
+}
+
+.game-confetti::before {
+  background-image:
+    radial-gradient(circle, #f59e0b 0 4px, transparent 5px),
+    radial-gradient(circle, #38bdf8 0 4px, transparent 5px),
+    radial-gradient(circle, #f472b6 0 4px, transparent 5px),
+    radial-gradient(circle, #34d399 0 4px, transparent 5px);
+  background-size:
+    90px 120px,
+    110px 140px,
+    80px 110px,
+    100px 130px;
+  background-position:
+    0 0,
+    35px 45px,
+    60px 15px,
+    15px 70px;
+}
+
+.game-confetti::after {
+  background-image:
+    radial-gradient(circle, #a78bfa 0 3px, transparent 4px),
+    radial-gradient(circle, #facc15 0 3px, transparent 4px),
+    radial-gradient(circle, #fb7185 0 3px, transparent 4px),
+    radial-gradient(circle, #22d3ee 0 3px, transparent 4px);
+  background-size:
+    70px 100px,
+    95px 125px,
+    85px 115px,
+    105px 135px;
+  background-position:
+    20px 30px,
+    55px 5px,
+    5px 60px,
+    70px 40px;
+  animation-delay: 0.35s;
+  animation-duration: 3s;
+}
+
+@keyframes game-count-up {
+  0% {
+    transform: translateY(6px) scale(0.92);
+    opacity: 0.4;
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    opacity: 1;
+  }
+}
+
+.game-count-up {
+  display: inline-block;
+  animation: game-count-up 320ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .game-pop,
+  .game-shake,
+  .game-count-up {
+    animation: none;
+  }
+
+  .game-confetti::before,
+  .game-confetti::after {
+    display: none;
+  }
+}

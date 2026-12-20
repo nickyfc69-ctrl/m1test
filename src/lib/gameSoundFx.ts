@@ -193,3 +193,20 @@ export function playTowerFloorUp(isBossFloor = false): void {
   }
 }
 
+
+/** Descending three-note tone when losing a duel (gentle, encouraging). */
+export function playLoseSound(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 392.0, 0, 0.18, 'triangle', 0.11);
+  playTone(ctx, 329.63, 0.16, 0.18, 'triangle', 0.11);
+  playTone(ctx, 261.63, 0.32, 0.34, 'sine', 0.11);
+}
+
+/** Short UI blip for button taps and menu selection. */
+export function playClickSound(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  playTone(ctx, 660, 0, 0.05, 'triangle', 0.07);
+  playTone(ctx, 880, 0.035, 0.06, 'sine', 0.055);
+}

@@ -23,11 +23,36 @@ import {
   Crown,
   Handshake,
   Frown,
+  Volume2,
+  VolumeX,
+  Zap,
+  Medal,
 } from 'lucide-react';
 import { firestoreDb, firebaseAuth } from '../../lib/firebaseClient';
-import { MATCH_DECKS } from '../../lib/gameArenaEngine';
-import { OFFLINE_PRACTICE_POOL } from '../../data/offlinePracticePool';
-import { CHOICE_LABELS, SUBJECT_MAP } from '../../types/exam';
+import { CHOICE_LABELS } from '../../types/exam';
+import {
+  PVP_SUBJECTS,
+  fetchPvpLeaderboard,
+  fetchPvpQuestions,
+  pvpSubjectLabel,
+  recordPvpStats,
+} from '../../lib/pvpQuestions';
+import type {
+  PvpLeaderboardEntry,
+  PvpQuestion,
+  PvpQuestionSource,
+  PvpSubject,
+} from '../../lib/pvpQuestions';
+import { consumePowerup, loadShopState, recordDailyProgress } from '../../lib/gameShop';
+import {
+  isGameSoundEnabled,
+  playClickSound,
+  playCorrectChime,
+  playLoseSound,
+  playVictoryFanfare,
+  playWrongBuzz,
+  setGameSoundEnabled,
+} from '../../lib/gameSoundFx';
 
 /**
  * PvP Battle (เรียลไทม์ 1v1 ห้องรหัส 6 หลัก)
@@ -36,9 +61,11 @@ import { CHOICE_LABELS, SUBJECT_MAP } from '../../types/exam';
  * คำถาม 10 ข้อถูก snapshot ฝังในเอกสารห้อง ทั้งสองฝ่ายตอบชุดเดียวกัน
  * แต่ละฝ่ายอัปเดตเฉพาะ progress ของตัวเอง คะแนนคู่แข่งเห็นสดผ่าน onSnapshot
  *
- * หมายเหตุ: คำถามมาจากคลังเกมฝั่ง client (MATCH_DECKS + OFFLINE_PRACTICE_POOL)
- * เพราะคลังข้อสอบหลักเก็บเฉลยไว้ฝั่งเซิร์ฟเวอร์เท่านั้น โหมดนี้เป็นโหมด casual
+ * คำถามหลักมาจากคลังข้อสอบหลักบนเซิร์ฟเวอร์ (POST /api/pvp/questions)
+ * เจ้าของห้องเลือกวิชาก่อนสร้างห้อง ถ้าเรียกเซิร์ฟเวอร์ไม่สำเร็จจะ fallback
+ * ไปคลังเกมฝั่ง client เดิม (ดู src/lib/pvpQuestions.ts) โหมดนี้เป็นโหมด casual
  * เฉลยจึงฝังอยู่ในเอกสารห้อง ไม่เหมาะกับการแข่งที่มีรางวัลจริงจัง
+ * ผลแข่งบันทึกสะสมที่ pvp_stats/{uid} สำหรับกระดานอันดับ
  */
 
 const QUESTION_COUNT = 10;
@@ -46,13 +73,8 @@ const SECONDS_PER_QUESTION = 20;
 const BASE_SCORE = 100;
 const MAX_SPEED_BONUS = 50;
 
-interface PvpQuestion {
-  id: string;
-  subjectLabel: string;
-  question: string;
-  choices: [string, string, string, string];
-  correctIndex: number;
-}
+/** คำถามในเอกสารห้อง: PvpQuestion + ป้ายวิชาภาษาไทย (ห้องเก่ามีแค่ subjectLabel) */
+type PvpRoomQuestion = PvpQuestion & { subjectLabel?: string };
 
 interface PvpProgress {
   score: number;
@@ -71,7 +93,9 @@ interface PvpRoom {
   hostName: string;
   guestUid: string | null;
   guestName: string | null;
-  questions: PvpQuestion[];
+  subject?: PvpSubject;
+  source?: PvpQuestionSource;
+  questions: PvpRoomQuestion[];
   hostProgress: PvpProgress;
   guestProgress: PvpProgress;
   round: number;
@@ -85,61 +109,8 @@ const emptyProgress = (): PvpProgress => ({
   left: false,
 });
 
-function shuffle<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
-/** สร้างคำถามปรนัย 10 ข้อจากคลังเกมฝั่ง client (จับคู่คำ + ชุดฝึกออฟไลน์) */
-function buildPvpQuestions(): PvpQuestion[] {
-  const questions: PvpQuestion[] = [];
-
-  for (const q of OFFLINE_PRACTICE_POOL) {
-    if (typeof q.correctIndex !== 'number') continue;
-    questions.push({
-      id: q.id,
-      subjectLabel: SUBJECT_MAP[q.subject]?.nameTh ?? q.subject,
-      question: q.question,
-      choices: q.choices,
-      correctIndex: q.correctIndex,
-    });
-  }
-
-  const deckSubjectLabel: Record<string, string> = {
-    english_onet: 'ภาษาอังกฤษ',
-    math_formulas: 'คณิตศาสตร์',
-    science_facts: 'วิทยาศาสตร์',
-  };
-  for (const deck of MATCH_DECKS) {
-    for (const pair of deck.pairs) {
-      const distractors = shuffle(
-        deck.pairs.filter((p) => p.id !== pair.id).map((p) => p.rightText)
-      ).slice(0, 3);
-      if (distractors.length < 3) continue;
-      const choices = shuffle([pair.rightText, ...distractors]) as [
-        string,
-        string,
-        string,
-        string,
-      ];
-      questions.push({
-        id: `pvp-${pair.id}`,
-        subjectLabel: deckSubjectLabel[deck.id] ?? deck.titleTh,
-        question:
-          deck.id === 'english_onet'
-            ? `คำว่า "${pair.leftText}" หมายถึงข้อใด`
-            : `"${pair.leftText}" ตรงกับข้อใด`,
-        choices,
-        correctIndex: choices.indexOf(pair.rightText),
-      });
-    }
-  }
-
-  return shuffle(questions).slice(0, QUESTION_COUNT);
+function toRoomQuestions(questions: PvpQuestion[]): PvpRoomQuestion[] {
+  return questions.map((q) => ({ ...q, subjectLabel: pvpSubjectLabel(q.subject) }));
 }
 
 function randomRoomCode(): string {
@@ -159,6 +130,19 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [selectedSubject, setSelectedSubject] = useState<PvpSubject>('all');
+  const [leaderboard, setLeaderboard] = useState<PvpLeaderboardEntry[]>([]);
+  const [leaderboardLoading, setLeaderboardLoading] = useState(false);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => isGameSoundEnabled());
+  const [powerups, setPowerups] = useState<{ fifty: number; extraTime: number }>({
+    fifty: 0,
+    extraTime: 0,
+  });
+  const [hiddenChoices, setHiddenChoices] = useState<number[]>([]);
+  const [usedFifty, setUsedFifty] = useState(false);
+  const [usedExtraTime, setUsedExtraTime] = useState(false);
+  const [questionTimeLimit, setQuestionTimeLimit] = useState(SECONDS_PER_QUESTION);
+  const recordedMatchRef = useRef<string | null>(null);
 
   // สถานะการเล่นของตัวเอง (local) — เขียนลง Firestore ทุกข้อที่ตอบ
   const [localIndex, setLocalIndex] = useState(0);
@@ -192,6 +176,45 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
       : room.hostProgress
     : null;
   const opponentName = room ? (isHost ? room.guestName : room.hostName) : null;
+  const userId = myUid ?? 'guest';
+
+  const refreshPowerups = useCallback(async () => {
+    try {
+      const state = await loadShopState(userId);
+      if (state?.powerups) {
+        setPowerups({
+          fifty: Math.max(0, state.powerups.fifty ?? 0),
+          extraTime: Math.max(0, state.powerups.extraTime ?? 0),
+        });
+      }
+    } catch {
+      // ร้านค้า/ไอเท็มโหลดไม่ได้ — ปุ่ม power-up จะแสดงจำนวนเดิม (0 = กดไม่ได้)
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    void refreshPowerups();
+  }, [refreshPowerups]);
+
+  // กระดานอันดับบนหน้าแรก PvP
+  useEffect(() => {
+    if (roomCode || !authUser) return;
+    let cancelled = false;
+    setLeaderboardLoading(true);
+    fetchPvpLeaderboard(20)
+      .then((entries) => {
+        if (!cancelled) setLeaderboard(entries);
+      })
+      .catch(() => {
+        if (!cancelled) setLeaderboard([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLeaderboardLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [roomCode, authUser]);
 
   // ฟังเอกสารห้องแบบเรียลไทม์
   useEffect(() => {
@@ -220,9 +243,14 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
       setLocalCorrect(0);
       setRevealed(null);
       setTimeLeft(SECONDS_PER_QUESTION);
+      setQuestionTimeLimit(SECONDS_PER_QUESTION);
+      setHiddenChoices([]);
+      setUsedFifty(false);
+      setUsedExtraTime(false);
       questionStartRef.current = Date.now();
+      void refreshPowerups();
     }
-  }, [room, activeRound]);
+  }, [room, activeRound, refreshPowerups]);
 
   const writeMyProgress = useCallback(
     async (progress: PvpProgress) => {
@@ -246,6 +274,10 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
       setLocalIndex(nextIndex);
       setRevealed(null);
       setTimeLeft(SECONDS_PER_QUESTION);
+      setQuestionTimeLimit(SECONDS_PER_QUESTION);
+      setHiddenChoices([]);
+      setUsedFifty(false);
+      setUsedExtraTime(false);
       questionStartRef.current = Date.now();
       void writeMyProgress({
         score,
@@ -267,7 +299,7 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
       const elapsedSec = (Date.now() - questionStartRef.current) / 1000;
       const speedBonus = isCorrect
         ? Math.round(
-            MAX_SPEED_BONUS * Math.max(0, (SECONDS_PER_QUESTION - elapsedSec) / SECONDS_PER_QUESTION)
+            MAX_SPEED_BONUS * Math.max(0, (questionTimeLimit - elapsedSec) / questionTimeLimit)
           )
         : 0;
       const gained = isCorrect ? BASE_SCORE + speedBonus : 0;
@@ -276,11 +308,16 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
       setLocalScore(nextScore);
       setLocalCorrect(nextCorrect);
       setRevealed({ selected, gained });
+      if (isCorrect) {
+        playCorrectChime(nextCorrect);
+      } else {
+        playWrongBuzz();
+      }
       advanceTimerRef.current = window.setTimeout(() => {
         advanceQuestion(localIndex + 1, nextScore, nextCorrect);
       }, 1100);
     },
-    [room, revealed, localIndex, localScore, localCorrect, advanceQuestion]
+    [room, revealed, localIndex, localScore, localCorrect, advanceQuestion, questionTimeLimit]
   );
 
   // ตัวจับเวลาแต่ละข้อ หมดเวลา = ข้ามข้ออัตโนมัติ
@@ -288,7 +325,7 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
     if (!room || room.status !== 'playing' || revealed) return;
     if (localIndex >= QUESTION_COUNT) return;
     const timer = window.setInterval(() => {
-      const left = SECONDS_PER_QUESTION - (Date.now() - questionStartRef.current) / 1000;
+      const left = questionTimeLimit - (Date.now() - questionStartRef.current) / 1000;
       setTimeLeft(Math.max(0, Math.ceil(left)));
       if (left <= 0) {
         window.clearInterval(timer);
@@ -296,7 +333,7 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
       }
     }, 200);
     return () => window.clearInterval(timer);
-  }, [room, revealed, localIndex, answerQuestion]);
+  }, [room, revealed, localIndex, answerQuestion, questionTimeLimit]);
 
   useEffect(
     () => () => {
@@ -323,10 +360,16 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
 
   const createRoom = async () => {
     if (!myUid) return;
+    playClickSound();
     setBusy(true);
     setError(null);
     try {
-      const questions = buildPvpQuestions();
+      const fetched = await fetchPvpQuestions(selectedSubject, QUESTION_COUNT);
+      if (fetched.questions.length < QUESTION_COUNT) {
+        setError('โหลดคำถามไม่ครบ กรุณาลองอีกครั้ง');
+        return;
+      }
+      const questions = toRoomQuestions(fetched.questions);
       for (let attempt = 0; attempt < 8; attempt++) {
         const code = randomRoomCode();
         const ref = doc(firestoreDb, 'pvp_rooms', code);
@@ -339,6 +382,8 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
           hostName: myName,
           guestUid: null,
           guestName: null,
+          subject: selectedSubject,
+          source: fetched.source,
           questions,
           hostProgress: emptyProgress(),
           guestProgress: emptyProgress(),
@@ -360,6 +405,7 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
 
   const joinRoom = async () => {
     if (!myUid) return;
+    playClickSound();
     const code = joinInput.trim();
     if (!/^\d{6}$/.test(code)) {
       setError('กรุณากรอกรหัสห้อง 6 หลักให้ถูกต้อง');
@@ -405,18 +451,33 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
 
   const startMatch = async (rematch: boolean) => {
     if (!roomCode || !room || !isHost) return;
+    playClickSound();
     setBusy(true);
     setError(null);
     try {
-      await updateDoc(doc(firestoreDb, 'pvp_rooms', roomCode), {
+      // รอบแรกใช้คำถามที่ snapshot ไว้ตอนสร้างห้อง (subject/source ตรงชุดคำถาม)
+      // แข่งซ้ำจึงสุ่มชุดใหม่ตามวิชาเดิมของห้อง
+      // หมายเหตุ rules: host update จำกัด affectedKeys ไว้ ไม่มี subject/source
+      // จึงไม่เขียนสองฟิลด์นี้ตอน update (source อาจไม่ตรงถ้า rematch แล้ว fallback)
+      const updates: Record<string, unknown> = {
         status: 'playing',
-        questions: buildPvpQuestions(),
         hostProgress: emptyProgress(),
         guestProgress: emptyProgress(),
         round: rematch ? room.round + 1 : room.round,
         startedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (rematch) {
+        const fetched = await fetchPvpQuestions(room.subject ?? selectedSubject, QUESTION_COUNT);
+        if (fetched.questions.length < QUESTION_COUNT) {
+          setError('โหลดคำถามชุดใหม่ไม่ครบ กรุณาลองอีกครั้ง');
+          return;
+        }
+        updates.questions = toRoomQuestions(fetched.questions);
+        updates.subject = room.subject ?? selectedSubject;
+        updates.source = fetched.source;
+      }
+      await updateDoc(doc(firestoreDb, 'pvp_rooms', roomCode), updates);
     } catch {
       setError('เริ่มเกมไม่สำเร็จ กรุณาลองอีกครั้ง');
     } finally {
@@ -477,6 +538,127 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
     return 'draw' as const;
   }, [room, myProgress, opponentProgress]);
 
+  // จบแมตช์: บันทึกสถิติ + ภารกิจรายวัน ครั้งเดียวต่อห้อง/รอบ และเล่นเสียงผลแข่ง
+  useEffect(() => {
+    if (!showResult || !result || !room || !roomCode || !myProgress) return;
+    const matchKey = `${roomCode}:${room.round}`;
+    if (recordedMatchRef.current === matchKey) return;
+    recordedMatchRef.current = matchKey;
+    if (result === 'win') {
+      playVictoryFanfare();
+    } else if (result === 'lose') {
+      playLoseSound();
+    }
+    const statsResult = result === 'lose' ? 'loss' : result;
+    void recordPvpStats(statsResult, myProgress.score, myName).catch(() => undefined);
+    void (async () => {
+      try {
+        await recordDailyProgress(userId, {
+          matches: 1,
+          correct: myProgress.correctCount,
+        });
+      } catch {
+        // ภารกิจรายวันบันทึกไม่ได้ ไม่กระทบผลแข่ง
+      }
+    })();
+  }, [showResult, result, room, roomCode, myProgress, myName, userId]);
+
+  const toggleSound = () => {
+    const next = !soundEnabled;
+    setGameSoundEnabled(next);
+    setSoundEnabled(next);
+    if (next) playClickSound();
+  };
+
+  const useFiftyPowerup = () => {
+    if (!room || revealed || usedFifty || powerups.fifty <= 0) return;
+    const question = room.questions[localIndex];
+    if (!question) return;
+    if (!consumePowerup(userId, 'fifty')) {
+      void refreshPowerups();
+      return;
+    }
+    playClickSound();
+    const wrong = question.choices
+      .map((_, idx) => idx)
+      .filter((idx) => idx !== question.correctIndex)
+      .sort(() => Math.random() - 0.5)
+      .slice(0, 2);
+    setHiddenChoices(wrong);
+    setUsedFifty(true);
+    void refreshPowerups();
+  };
+
+  const useExtraTimePowerup = () => {
+    if (!room || revealed || usedExtraTime || powerups.extraTime <= 0) return;
+    if (!consumePowerup(userId, 'extraTime')) {
+      void refreshPowerups();
+      return;
+    }
+    playClickSound();
+    setQuestionTimeLimit((prev) => prev + 10);
+    setTimeLeft((prev) => prev + 10);
+    setUsedExtraTime(true);
+    void refreshPowerups();
+  };
+
+  const leaderboardPanel = (
+    <div className="rounded-2xl border border-slate-200 bg-white p-5">
+      <div className="flex items-center gap-2">
+        <Medal className="h-5 w-5 text-amber-500" />
+        <h3 className="font-bold text-slate-900">กระดานอันดับ PvP</h3>
+        <span className="text-xs text-slate-400">แต้มรวมสูงสุด 20 อันดับแรก</span>
+      </div>
+      {leaderboardLoading ? (
+        <div className="flex items-center justify-center gap-2 py-6 text-sm text-slate-500">
+          <Loader2 className="h-4 w-4 animate-spin" /> กำลังโหลดอันดับ…
+        </div>
+      ) : leaderboard.length === 0 ? (
+        <p className="py-6 text-center text-sm text-slate-500">
+          ยังไม่มีข้อมูลอันดับ เล่นดวลจบแมตช์แรกเพื่อขึ้นกระดานได้เลย
+        </p>
+      ) : (
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full min-w-[420px] text-sm">
+            <thead>
+              <tr className="border-b border-slate-100 text-left text-xs text-slate-400">
+                <th className="py-2 pr-2 font-semibold">อันดับ</th>
+                <th className="py-2 pr-2 font-semibold">ผู้เล่น</th>
+                <th className="py-2 pr-2 text-center font-semibold">ชนะ/แพ้/เสมอ</th>
+                <th className="py-2 text-right font-semibold">แต้มรวม</th>
+              </tr>
+            </thead>
+            <tbody>
+              {leaderboard.map((entry, idx) => {
+                const isMe = entry.uid === myUid;
+                return (
+                  <tr
+                    key={entry.uid}
+                    className={`border-b border-slate-50 ${
+                      isMe ? 'bg-sky-50 font-bold text-sky-900' : 'text-slate-700'
+                    }`}
+                  >
+                    <td className="py-2 pr-2 font-mono tabular-nums">{idx + 1}</td>
+                    <td className="max-w-[180px] truncate py-2 pr-2">
+                      {entry.displayName}
+                      {isMe && <span className="ml-1 text-xs text-sky-600">(คุณ)</span>}
+                    </td>
+                    <td className="py-2 pr-2 text-center font-mono tabular-nums">
+                      {entry.wins}/{entry.losses}/{entry.draws}
+                    </td>
+                    <td className="py-2 text-right font-mono font-bold tabular-nums">
+                      {entry.points.toLocaleString('th-TH')}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+
   const shell = (children: React.ReactNode) => (
     <div className="mx-auto max-w-3xl space-y-5">
       <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 text-slate-100 sm:p-5">
@@ -493,13 +675,24 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => void leaveRoom()}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleSound}
+              aria-label={soundEnabled ? 'ปิดเสียงเกม' : 'เปิดเสียงเกม'}
+              title={soundEnabled ? 'ปิดเสียงเกม' : 'เปิดเสียงเกม'}
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-slate-700 bg-slate-800 px-2 py-2 text-slate-200 transition-colors hover:bg-slate-700"
+            >
+              {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => void leaveRoom()}
             className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-semibold text-slate-200 transition-colors hover:bg-slate-700"
           >
-            <LogOut className="h-4 w-4" /> ออกจากโหมด PvP
-          </button>
+              <LogOut className="h-4 w-4" /> ออกจากโหมด PvP
+            </button>
+          </div>
         </div>
       </div>
       {error && (
@@ -526,12 +719,32 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
   // หน้ารอสร้าง / เข้าร่วมห้อง
   if (!roomCode || !room) {
     return shell(
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <div className="space-y-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="flex flex-col rounded-2xl border border-slate-200 bg-white p-5">
           <h3 className="font-bold text-slate-900">สร้างห้องดวล</h3>
-          <p className="mt-1 flex-1 text-sm text-slate-500">
-            สร้างห้องแล้วส่งรหัส 6 หลักให้เพื่อนกรอกเข้าร่วม คุณเป็นคนกดเริ่มเกม
+          <p className="mt-1 text-sm text-slate-500">
+            เลือกวิชาที่จะดวล สร้างห้องแล้วส่งรหัส 6 หลักให้เพื่อนกรอกเข้าร่วม คุณเป็นคนกดเริ่มเกม
           </p>
+          <div className="mt-3 flex flex-1 flex-wrap content-start gap-1.5">
+            {PVP_SUBJECTS.map((subject) => (
+              <button
+                key={subject.key}
+                type="button"
+                onClick={() => {
+                  playClickSound();
+                  setSelectedSubject(subject.key);
+                }}
+                className={`min-h-[36px] rounded-full border px-3 py-1.5 text-xs font-bold transition-colors ${
+                  selectedSubject === subject.key
+                    ? 'border-[#0F4C81] bg-[#0F4C81] text-white'
+                    : 'border-slate-200 bg-slate-50 text-slate-600 hover:border-[#0F4C81] hover:text-[#0F4C81]'
+                }`}
+              >
+                {subject.label}
+              </button>
+            ))}
+          </div>
           <button
             type="button"
             disabled={busy}
@@ -561,7 +774,9 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Users className="h-4 w-4" />}
             เข้าร่วมห้อง
           </button>
+          </div>
         </div>
+        {leaderboardPanel}
       </div>
     );
   }
@@ -641,6 +856,14 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
           <p className="mt-2 text-sm text-slate-500">
             ส่งรหัสนี้ให้เพื่อน แล้วให้เพื่อนเข้า Game Arena &gt; PvP &gt; เข้าร่วมห้อง
           </p>
+          <p className="mt-3">
+            <span className="rounded-full bg-sky-50 px-3 py-1 text-xs font-bold text-sky-700">
+              วิชา: {pvpSubjectLabel(room.subject)}
+            </span>
+            <span className="ml-2 rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-500">
+              {room.source === 'local' ? 'คำถามชุดสำรองในเครื่อง' : 'คำถามจากคลังข้อสอบหลัก'}
+            </span>
+          </p>
         </div>
         {scoreboard}
         {isHost ? (
@@ -667,7 +890,11 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
   if (showResult) {
     return shell(
       <div className="space-y-4">
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center">
+        <div
+          className={`rounded-2xl border border-slate-200 bg-white p-6 text-center ${
+            result === 'win' ? 'game-confetti game-pop' : result === 'lose' ? 'game-shake' : ''
+          }`}
+        >
           {result === 'win' ? (
             <>
               <Crown className="mx-auto h-14 w-14 text-amber-500" />
@@ -741,7 +968,8 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
         <div className="rounded-2xl border border-slate-200 bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
-              ข้อ {localIndex + 1}/{QUESTION_COUNT} · {question.subjectLabel}
+              ข้อ {localIndex + 1}/{QUESTION_COUNT} ·{' '}
+              {question.subjectLabel ?? pvpSubjectLabel(question.subject)}
             </span>
             <span
               className={`inline-flex items-center gap-1 rounded-full px-3 py-1 font-mono text-sm font-bold tabular-nums ${
@@ -756,30 +984,51 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
               className={`h-full rounded-full transition-all duration-200 ${
                 timeLeft <= 5 ? 'bg-rose-500' : 'bg-[#0F4C81]'
               }`}
-              style={{ width: `${(timeLeft / SECONDS_PER_QUESTION) * 100}%` }}
+              style={{ width: `${Math.min(100, (timeLeft / questionTimeLimit) * 100)}%` }}
             />
           </div>
           <p className="mt-4 text-lg font-bold leading-relaxed text-slate-900">
             {question.question}
           </p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={Boolean(revealed) || usedFifty || powerups.fifty <= 0}
+              onClick={useFiftyPowerup}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-700 transition-colors hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Zap className="h-4 w-4" /> 50:50 ตัดตัวเลือกผิด 2 ข้อ (เหลือ {powerups.fifty})
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(revealed) || usedExtraTime || powerups.extraTime <= 0}
+              onClick={useExtraTimePowerup}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-700 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Clock className="h-4 w-4" /> +10 วินาที (เหลือ {powerups.extraTime})
+            </button>
+          </div>
           <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {question.choices.map((choice, idx) => {
               const isCorrectChoice = idx === question.correctIndex;
               const isSelected = revealed?.selected === idx;
+              const isHidden = hiddenChoices.includes(idx) && !revealed;
               const stateClass = revealed
                 ? isCorrectChoice
-                  ? 'border-emerald-500 bg-emerald-50 text-emerald-800'
+                  ? 'game-pop border-emerald-500 bg-emerald-50 text-emerald-800'
                   : isSelected
-                    ? 'border-rose-500 bg-rose-50 text-rose-800'
+                    ? 'game-shake border-rose-500 bg-rose-50 text-rose-800'
                     : 'border-slate-200 bg-white text-slate-500'
                 : 'border-slate-200 bg-white text-slate-800 hover:border-[#0F4C81] hover:bg-sky-50';
               return (
                 <button
                   key={idx}
                   type="button"
-                  disabled={Boolean(revealed)}
+                  disabled={Boolean(revealed) || isHidden}
                   onClick={() => answerQuestion(idx)}
-                  className={`flex min-h-[52px] items-center gap-3 rounded-xl border-2 px-4 py-3 text-left text-sm font-semibold transition-colors ${stateClass}`}
+                  className={`flex min-h-[52px] items-center gap-3 rounded-xl border-2 px-4 py-3 text-left text-sm font-semibold transition-colors ${stateClass} ${
+                    isHidden ? 'invisible pointer-events-none' : ''
+                  }`}
                 >
                   <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-slate-100 font-bold text-slate-700">
                     {CHOICE_LABELS[idx]}
@@ -792,7 +1041,7 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
           {revealed && (
             <p
               className={`mt-4 text-center text-sm font-bold ${
-                revealed.gained > 0 ? 'text-emerald-600' : 'text-rose-600'
+                revealed.gained > 0 ? 'game-pop text-emerald-600' : 'game-shake text-rose-600'
               }`}
             >
               {revealed.selected === null
@@ -800,6 +1049,12 @@ export const PvpBattleMode: React.FC<PvpBattleModeProps> = ({ studentName, onExi
                 : revealed.gained > 0
                   ? `ถูกต้อง! +${revealed.gained} แต้ม`
                   : 'ยังไม่ถูก ข้อนี้ไม่ได้แต้ม'}
+            </p>
+          )}
+          {revealed && question.explanation && (
+            <p className="mt-2 rounded-xl bg-slate-50 px-4 py-3 text-sm leading-relaxed text-slate-600">
+              <span className="font-bold text-slate-800">เฉลย: </span>
+              {question.explanation}
             </p>
           )}
         </div>

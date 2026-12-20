@@ -101,6 +101,10 @@ import {
 } from '../components/game/BombDefusalGame';
 import { GameHistoryLedgerPanel } from '../components/game/GameHistoryLedgerPanel';
 import { PvpBattleMode } from '../components/game/PvpBattleMode';
+import { TournamentMode } from '../components/game/TournamentMode';
+import { AiBossDuel } from '../components/game/AiBossDuel';
+import { ShopPanel } from '../components/game/ShopPanel';
+import { getEquippedAvatar } from '../lib/gameShop';
 import {
   CoinBreakdownItem,
   CoinLedgerSourceType,
@@ -118,8 +122,12 @@ type ArenaPhase =
   | 'MATCH_BLITZ'
   | 'BOMB_DEFUSAL'
   | 'PVP_BATTLE'
+  | 'TOURNAMENT'
+  | 'TEAM_2V2'
+  | 'AI_BOSS_DUEL'
+  | 'GAME_SHOP'
   | 'SUMMARY';
-type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'history';
+type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'game_shop' | 'history';
 
 interface GameArenaViewProps {
   userId: string;
@@ -1613,6 +1621,26 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     );
   }
 
+  if (phase === 'TOURNAMENT') {
+    return (
+      <TournamentMode studentName={studentName} mode="tournament" onExit={() => setPhase('HUB')} />
+    );
+  }
+
+  if (phase === 'TEAM_2V2') {
+    return (
+      <TournamentMode studentName={studentName} mode="team2v2" onExit={() => setPhase('HUB')} />
+    );
+  }
+
+  if (phase === 'AI_BOSS_DUEL') {
+    return <AiBossDuel studentName={studentName} onExit={() => setPhase('HUB')} />;
+  }
+
+  if (phase === 'GAME_SHOP') {
+    return <ShopPanel studentName={studentName} onExit={() => setPhase('HUB')} />;
+  }
+
   /* ==================== ACTIVE GAME STAGE (BOSS BATTLE / SPEED BLITZ) ==================== */
   if (phase === 'BOSS_BATTLE' || phase === 'SPEED_BLITZ') {
     const isBoss = phase === 'BOSS_BATTLE' && activeBoss !== null;
@@ -2239,7 +2267,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             { key: 'match', label: 'จับคู่สายฟ้า', icon: Layers },
             { key: 'bomb', label: 'กู้ระเบิดถูก-ผิด', icon: ShieldAlert },
             { key: 'blitz', label: 'Speed Blitz 60 วิ', icon: Zap },
-            { key: 'pvp', label: 'PvP ดวลเพื่อน 1v1', icon: Users },
+            { key: 'pvp', label: 'PvP & ทัวร์นาเมนต์', icon: Users },
             {
               key: 'quests',
               label:
@@ -2249,6 +2277,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               icon: Gift,
             },
             { key: 'pet_shop', label: 'ร้านค้าคู่หู', icon: ShoppingBag },
+            { key: 'game_shop', label: 'ร้านค้า & ภารกิจรายวัน', icon: Gift },
             { key: 'history', label: 'ประวัติ & บัญชีเหรียญ', icon: History },
           ] as const
         ).map((tab) => {
@@ -2548,25 +2577,108 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
       {/* TAB 5: TREASURE CHEST, DAILY QUESTS & BADGES */}
       {hubTab === 'pvp' && (
-        <div className="rounded-2xl border border-rose-200 bg-gradient-to-br from-rose-50 to-white p-6">
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-rose-200 bg-gradient-to-br from-rose-50 to-white p-6">
+            <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+              <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-rose-600 text-white">
+                <Users className="h-8 w-8" />
+              </div>
+              <div className="flex-1">
+                <h3 className="text-lg font-bold text-slate-900">PvP ดวลเรียลไทม์ 1v1 กับเพื่อน</h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  สร้างห้องรับรหัส 6 หลัก เลือกวิชาได้ คำถามจากคลังข้อสอบหลัก ตอบชุดเดียวกัน 10 ข้อ
+                  ข้อละ 20 วินาที ถูกได้ 100 แต้ม + โบนัสความเร็ว มีตารางจัดอันดับผู้ชนะสะสม
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPhase('PVP_BATTLE')}
+                className="inline-flex min-h-[48px] shrink-0 items-center gap-2 rounded-xl bg-rose-600 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-rose-700"
+              >
+                <Swords className="h-5 w-5" /> เข้าโหมด PvP 1v1
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div className="flex flex-col justify-between rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50 to-white p-5">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">🏆 ทัวร์นาเมนต์ห้องเรียน</h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  ครูหรือหัวห้องสร้างรหัสห้อง นักเรียนสูงสุด 30 คนเข้าร่วม แข่งพร้อมกันทั้งห้อง
+                  ตารางคะแนนสดและแท่นรางวัลผู้ชนะ 3 อันดับ
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPhase('TOURNAMENT')}
+                className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-indigo-700"
+              >
+                <Users className="h-4 w-4" /> เปิดทัวร์นาเมนต์
+              </button>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50 to-white p-5">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">👥 ทีม 2v2</h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  จับคู่เพื่อนร่วมทีม ดวลทีมตรงข้าม 2 ต่อ 2 คะแนนทีมรวมกัน
+                  ช่วยกันตอบให้ไวและแม่นที่สุด
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPhase('TEAM_2V2')}
+                className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-sky-700"
+              >
+                <Users className="h-4 w-4" /> ดวลทีม 2v2
+              </button>
+            </div>
+
+            <div className="flex flex-col justify-between rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50 to-white p-5">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">🤖 ดวลบอส AI</h3>
+                <p className="mt-1 text-sm text-slate-600">
+                  ไม่มีเพื่อนออนไลน์ก็ดวลได้ เลือกระดับบอส ง่ายถึงผู้เชี่ยวชาญ
+                  ชนะรับเหรียญรางวัลตามระดับความยาก
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPhase('AI_BOSS_DUEL')}
+                className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-600 px-4 py-2 text-sm font-bold text-white transition-colors hover:bg-amber-700"
+              >
+                <Swords className="h-4 w-4" /> ดวลบอส AI
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {hubTab === 'game_shop' && (
+        <div className="rounded-2xl border border-emerald-200 bg-gradient-to-br from-emerald-50 to-white p-6">
           <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
-            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-rose-600 text-white">
-              <Users className="h-8 w-8" />
+            <div
+              className={`flex h-16 w-16 shrink-0 items-center justify-center rounded-full text-3xl ${getEquippedAvatar(userId).frameClass}`}
+              aria-label={getEquippedAvatar(userId).label}
+            >
+              <span className={`flex h-full w-full items-center justify-center rounded-full ${getEquippedAvatar(userId).gradientClass}`}>
+                {getEquippedAvatar(userId).emoji}
+              </span>
             </div>
             <div className="flex-1">
-              <h3 className="text-lg font-bold text-slate-900">PvP ดวลเรียลไทม์ 1v1 กับเพื่อน</h3>
+              <h3 className="text-lg font-bold text-slate-900">ร้านค้า & ภารกิจรายวัน</h3>
               <p className="mt-1 text-sm text-slate-600">
-                สร้างห้องรับรหัส 6 หลัก ส่งให้เพื่อนเข้าร่วม ตอบข้อสอบชุดเดียวกัน 10 ข้อ
-                ข้อละ 20 วินาที ตอบถูกได้ 100 แต้ม บวกโบนัสความเร็วสูงสุด 50 แต้ม
-                เห็นคะแนนคู่แข่งแบบเรียลไทม์ ใครแต้มสูงกว่าชนะ!
+                ใช้เหรียญจากเกมแลกสกินตัวละคร กรอบรูป และไอเทมช่วย 50:50 / +10 วินาที
+                ทำภารกิจรายวันรับเหรียญเพิ่มทุกวัน
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setPhase('PVP_BATTLE')}
-              className="inline-flex min-h-[48px] shrink-0 items-center gap-2 rounded-xl bg-rose-600 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-rose-700"
+              onClick={() => setPhase('GAME_SHOP')}
+              className="inline-flex min-h-[48px] shrink-0 items-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white transition-colors hover:bg-emerald-700"
             >
-              <Swords className="h-5 w-5" /> เข้าโหมด PvP
+              <ShoppingBag className="h-5 w-5" /> เปิดร้านค้า
             </button>
           </div>
         </div>

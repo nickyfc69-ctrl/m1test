@@ -1284,6 +1284,118 @@ export function createSecureExamRouter(
     });
   });
 
+  /* ==================== PVP BATTLE: MAIN-BANK QUESTION SNAPSHOT ==================== */
+
+  // POST /api/pvp/questions — สุ่มข้อสอบปรนัย 4 ตัวเลือกจากคลังหลัก (protected_questions)
+  // ให้โหมด PvP casual ฝัง snapshot ลงเอกสารห้อง เฉลยจึงถูกส่งให้ client โดยตั้งใจ
+  // (ต่างจากโหมดสอบจริงที่เฉลยอยู่ฝั่งเซิร์ฟเวอร์เท่านั้น) จำกัดสูงสุด 15 ข้อ/ครั้ง
+  const PVP_SUBJECTS = new Set(['all', 'math', 'science', 'english', 'thai', 'social', 'aptitude']);
+  router.post('/pvp/questions', requireVerifiedUser(), (req: SecureExamRequest, res) => {
+    const principal = req.verifiedPrincipal!;
+    const rawSubject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : 'all';
+    if (!PVP_SUBJECTS.has(rawSubject)) {
+      return res.status(400).json({ ok: false, error: 'Invalid subject' });
+    }
+    const rawCount = Number(req.body?.count ?? 10);
+    const count = Number.isFinite(rawCount)
+      ? Math.max(1, Math.min(15, Math.floor(rawCount)))
+      : 10;
+
+    const conditions = [
+      'active = 1',
+      "qc_status != 'REJECTED'",
+      "question_type = 'mcq'",
+      // โจทย์ที่ต้องดูภาพประกอบเล่นใน PvP ไม่ได้ (ไม่ได้ส่ง illustration ไปด้วย)
+      "(illustration_type IS NULL OR illustration_type = 'none' OR illustration_type = '')",
+    ];
+    const binds: Array<string | number> = [];
+    if (rawSubject !== 'all') {
+      conditions.push('subject = ?');
+      binds.push(rawSubject);
+    }
+    // ดึงเผื่อไว้กรองแถวที่ choices ไม่ครบ 4 ข้อ / correct_index นอกช่วง
+    binds.push(Math.max(count * 8, 80));
+    const rows = db
+      .prepare(
+        `SELECT id, subject, question_text, choices_json, correct_index, explanation
+         FROM protected_questions
+         WHERE ${conditions.join(' AND ')}
+         ORDER BY RANDOM()
+         LIMIT ?`
+      )
+      .all(...binds) as unknown as Array<{
+      id: string;
+      subject: string;
+      question_text: string;
+      choices_json: string;
+      correct_index: number;
+      explanation: string;
+    }>;
+
+    const questions: Array<{
+      id: string;
+      subject: string;
+      question: string;
+      choices: [string, string, string, string];
+      correctIndex: number;
+      explanation: string;
+    }> = [];
+    for (const row of rows) {
+      if (questions.length >= count) break;
+      let choices: unknown;
+      try {
+        choices = JSON.parse(row.choices_json);
+      } catch {
+        continue;
+      }
+      if (
+        !Array.isArray(choices) ||
+        choices.length !== 4 ||
+        choices.some((c) => typeof c !== 'string' || !c.trim()) ||
+        !Number.isInteger(row.correct_index) ||
+        row.correct_index < 0 ||
+        row.correct_index > 3 ||
+        !row.question_text?.trim()
+      ) {
+        continue;
+      }
+      questions.push({
+        id: row.id,
+        subject: row.subject,
+        question: row.question_text,
+        choices: choices as [string, string, string, string],
+        correctIndex: row.correct_index,
+        explanation: row.explanation ?? '',
+      });
+    }
+
+    if (questions.length < count) {
+      logAudit({
+        actorUserId: principal.id,
+        actorRole: principal.role,
+        eventType: 'PVP_QUESTIONS_ISSUED',
+        status: 'FAILURE',
+        ipAddress: getClientIp(req),
+        detail: `PvP question snapshot shortfall subject=${rawSubject} requested=${count} available=${questions.length}`,
+      });
+      return res.status(503).json({
+        ok: false,
+        error: 'Not enough active questions for this subject',
+        questions,
+      });
+    }
+
+    logAudit({
+      actorUserId: principal.id,
+      actorRole: principal.role,
+      eventType: 'PVP_QUESTIONS_ISSUED',
+      status: 'SUCCESS',
+      ipAddress: getClientIp(req),
+      detail: `PvP question snapshot issued subject=${rawSubject} count=${questions.length}`,
+    });
+    return res.json({ ok: true, subject: rawSubject, questions });
+  });
+
   /* ==================== ADMIN QUESTION BANK & PHASE 5 ACADEMIC QC ENDPOINTS ==================== */
 
   router.get(

@@ -544,7 +544,7 @@ service cloud.firestore {
         (request.auth.uid == existing().hostUid &&
           incoming().hostUid == existing().hostUid &&
           incoming().guestUid == existing().guestUid &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'questions', 'hostProgress', 'guestProgress', 'round', 'startedAt', 'updatedAt'])) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'questions', 'hostProgress', 'guestProgress', 'round', 'startedAt', 'updatedAt', 'subject', 'source'])) ||
         // Each player updates only their own progress
         (request.auth.uid == existing().hostUid &&
           incoming().diff(existing()).affectedKeys().hasOnly(['hostProgress', 'updatedAt'])) ||
@@ -558,6 +558,75 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
       );
       allow delete: if isSignedIn() && request.auth.uid == existing().hostUid;
+    }
+
+    // PvP Battle Stats / Leaderboard (doc id = player uid, cumulative W/L/D + points)
+    match /pvp_stats/{uid} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && request.auth.uid == uid;
+      allow delete: if false;
+    }
+
+    // Classroom Tournament (<=30 players) + Team 2v2 rooms; doc id = 6-digit
+    // code, each player writes only their own players/{uid} doc.
+    match /{roomCollection}/{code} {
+      allow get: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
+        isSignedIn() && code.matches('^[0-9]{6}$');
+      allow list: if false;
+      allow create: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
+        isSignedIn() &&
+        code.matches('^[0-9]{6}$') &&
+        incoming().code == code &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().status == 'waiting' &&
+        incoming().subject is string &&
+        incoming().questions is list &&
+        incoming().questions.size() == 10 &&
+        incoming().questionSource in ['server', 'local'] &&
+        incoming().round == 1 &&
+        incoming().startedAt == null;
+      allow update: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
+        isSignedIn() && (
+          (request.auth.uid == existing().hostUid &&
+            existing().status == 'waiting' &&
+            incoming().status == 'playing' &&
+            incoming().hostUid == existing().hostUid &&
+            incoming().diff(existing()).affectedKeys()
+              .hasOnly(['status', 'startedAt', 'updatedAt'])) ||
+          (existing().status == 'playing' &&
+            incoming().status == 'finished' &&
+            exists(/databases/$(database)/documents/$(roomCollection)/$(code)/players/$(request.auth.uid)) &&
+            incoming().diff(existing()).affectedKeys()
+              .hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
+        isSignedIn() && request.auth.uid == existing().hostUid;
+
+      match /players/{playerUid} {
+        allow get, list: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
+          isSignedIn() && code.matches('^[0-9]{6}$');
+        // No parent-room exists() check: host creates room + own player doc
+        // in one transaction; exists() would see pre-transaction state.
+        allow create: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
+          isSignedIn() &&
+          code.matches('^[0-9]{6}$') &&
+          playerUid == request.auth.uid &&
+          incoming().uid == request.auth.uid &&
+          incoming().score == 0 &&
+          incoming().currentIndex == 0 &&
+          incoming().correctCount == 0 &&
+          incoming().finished == false &&
+          incoming().left == false &&
+          (!('team' in incoming()) || incoming().team in ['A', 'B']);
+        allow update: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
+          isSignedIn() &&
+          playerUid == request.auth.uid &&
+          existing().uid == request.auth.uid &&
+          incoming().uid == existing().uid &&
+          (!('team' in existing()) || incoming().team == existing().team);
+        allow delete: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
+          isSignedIn() && playerUid == request.auth.uid;
+      }
     }
 
     // Immutable Security Audit Logs
