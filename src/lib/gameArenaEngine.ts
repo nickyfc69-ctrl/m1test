@@ -1,6 +1,7 @@
 import { GradeLevel, SubjectKey } from '../types/exam';
 import { getBangkokDateKey } from './dateUtils';
 import {
+  BOMB_DEFUSAL_IMAGE,
   BOSS_MATH_IMAGE,
   BOSS_ONET_IMAGE,
   BOSS_SCIENCE_IMAGE,
@@ -138,7 +139,7 @@ export const PET_KNIGHT_IMAGE_SRC = PET_KNIGHT_IMAGE;
 export const PET_SAGE_IMAGE_SRC = PET_SAGE_IMAGE;
 export const TOWER_FORTRESS_IMAGE_SRC = TOWER_FORTRESS_IMAGE;
 export const TREASURE_CHEST_IMAGE_SRC = TREASURE_CHEST_IMAGE;
-export const BOMB_DEFUSAL_IMAGE_SRC = '/src/assets/images/bomb_defusal_arena_1797748067509.jpg';
+export const BOMB_DEFUSAL_IMAGE_SRC = BOMB_DEFUSAL_IMAGE;
 
 export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {

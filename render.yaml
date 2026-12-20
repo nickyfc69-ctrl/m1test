@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: m1test-v2
+    name: m1tv2
     runtime: node
     plan: free
     buildCommand: npm install --include=dev && npm run build
