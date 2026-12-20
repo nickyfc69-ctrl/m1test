@@ -1,10 +1,14 @@
 import { GradeLevel, SubjectKey } from '../types/exam';
 import { getBangkokDateKey } from './dateUtils';
 import {
+  BOSS_MATH_IMAGE,
   BOSS_ONET_IMAGE,
+  BOSS_SCIENCE_IMAGE,
   PET_COMPANION_IMAGE,
   PET_KNIGHT_IMAGE,
   PET_SAGE_IMAGE,
+  TOWER_FORTRESS_IMAGE,
+  TREASURE_CHEST_IMAGE,
 } from './generatedGameImages';
 
 export type PetAccessoryId =
@@ -132,8 +136,8 @@ export interface ArenaBadgeDef {
 export const PET_IMAGE_SRC = PET_COMPANION_IMAGE;
 export const PET_KNIGHT_IMAGE_SRC = PET_KNIGHT_IMAGE;
 export const PET_SAGE_IMAGE_SRC = PET_SAGE_IMAGE;
-export const TOWER_FORTRESS_IMAGE_SRC = '/src/assets/images/arena_tower_fortress_1797745724896.jpg';
-export const TREASURE_CHEST_IMAGE_SRC = '/src/assets/images/arena_treasure_chest_1797745726672.jpg';
+export const TOWER_FORTRESS_IMAGE_SRC = TOWER_FORTRESS_IMAGE;
+export const TREASURE_CHEST_IMAGE_SRC = TREASURE_CHEST_IMAGE;
 export const BOMB_DEFUSAL_IMAGE_SRC = '/src/assets/images/bomb_defusal_arena_1797748067509.jpg';
 
 export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
@@ -196,7 +200,7 @@ export const ARENA_BOSSES: ArenaBossConfig[] = [
     rewardXp: 130,
     accentHex: '#0284C7',
     badgeColorClass: 'text-sky-700',
-    imageSrc: '/src/assets/images/arena_boss_math_1797720606463.jpg',
+    imageSrc: BOSS_MATH_IMAGE,
     emblemType: 'dragon',
     tauntIntro: 'เตรียมลับสมองคิดเลขไวให้พร้อม ฟันเฟืองของข้าไม่เคยพลาด!',
     tauntVictory: 'พลังคณิตศาสตร์ของเจ้าแม่นยำกว่าฟันเฟืองของข้าเสียอีก!',
@@ -213,7 +217,7 @@ export const ARENA_BOSSES: ArenaBossConfig[] = [
     rewardXp: 130,
     accentHex: '#059669',
     badgeColorClass: 'text-emerald-700',
-    imageSrc: '/src/assets/images/arena_boss_science_1797720606060.jpg',
+    imageSrc: BOSS_SCIENCE_IMAGE,
     emblemType: 'octopus',
     tauntIntro: 'ระวังน้ำยาวิทยาศาสตร์สูตรลับของข้าให้ดีนะนักสำรวจน้อย!',
     tauntVictory: 'สมองนักวิทย์ตัวจริง! เจ้าไขปริศนาห้องทดลองได้ครบทุกข้อ!',
