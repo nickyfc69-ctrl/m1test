@@ -1,5 +1,6 @@
 import { domToJpeg } from 'modern-screenshot';
 import { firebaseAuth } from './firebaseClient';
+import { recordHistoryEvent, recordHeartbeatSummary, saveHistoryScreenshot } from './activityHistory';
 
 export type ActivityCategory =
   | 'NAV'
@@ -245,6 +246,7 @@ export async function sendActivityHeartbeat(payload: {
   gameProfile?: Record<string, unknown> | null;
 }): Promise<void> {
   try {
+    recordHeartbeatSummary(payload.activityState, payload.deltaActiveSec, payload.deltaPausedSec);
     await activityFetch('/api/activity/heartbeat', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -267,6 +269,12 @@ export async function logUserActivityEvent(payload: {
   meta?: Record<string, unknown>;
 }): Promise<void> {
   try {
+    recordHistoryEvent({
+      category: payload.category, eventType: payload.eventType,
+      moduleKey: payload.moduleKey ?? '', title: payload.title,
+      detail: payload.detail ?? '', durationSec: payload.durationSec ?? 0,
+      pausedSec: payload.pausedSec ?? 0, meta: payload.meta,
+    });
     await activityFetch('/api/activity/event', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -439,6 +447,14 @@ export async function captureAndUploadScreenSnapshot(params: {
       }),
     });
     lastSnapshotUploadedAtMs = Date.now();
+    // Durable thumbnail history (<=60KB, last 20) in Firestore.
+    let thumb = dataUrl;
+    if (thumb.length > 81920) thumb = await shrinkJpegDataUrl(thumb, 480, 0.32);
+    if (thumb.length > 81920) thumb = await shrinkJpegDataUrl(thumb, 360, 0.28);
+    void saveHistoryScreenshot({
+      moduleKey: params.moduleKey, screenLabel: params.screenLabel,
+      activityState: params.activityState, imageDataUrl: thumb,
+    });
     return true;
   } catch {
     return false;

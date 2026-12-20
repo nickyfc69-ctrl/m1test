@@ -24,6 +24,7 @@ export interface AuthUser {
   createdAt: string;
   updatedAt: string;
   lastLoginAt: string | null;
+  gradeLevel?: 'P4' | 'P5' | 'P6' | null;
 }
 
 export interface AuthSessionSummary {

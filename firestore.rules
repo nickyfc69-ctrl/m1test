@@ -42,16 +42,16 @@ service cloud.firestore {
 
     // Trusted RBAC checks via /admins/{uid} (never trusts client claims or user profile role)
     function isAdmin() {
-      return isEmailVerified() &&
+      return isDeploymentOwner() || (isEmailVerified() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'ACTIVE';
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'ACTIVE');
     }
 
     function isSuperAdmin() {
-      return isEmailVerified() &&
+      return isDeploymentOwner() || (isEmailVerified() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
         get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'ACTIVE' &&
-        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN';
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN');
     }
 
     function isActiveUser() {
@@ -389,9 +389,13 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           // Active Student owner or Admin updates full learning state
-          (((isOwner(studentUid) && isActiveUser()) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['profile', 'activeSessions', 'wrongBook', 'dailyPretest', 'studyPlan', 'targetSchools', 'legacyClaimedAt', 'updatedAt'])) ||
+          (((isOwner(studentUid) && isActiveUser()) || isAdmin()) &&
+            incoming().diff(existing()).addedKeys().hasOnly(['profile', 'activeSessions', 'wrongBook', 'dailyPretest', 'studyPlan', 'targetSchools', 'legacyClaimedAt', 'updatedAt']) &&
+            incoming().diff(existing()).changedKeys().hasOnly(['profile', 'activeSessions', 'wrongBook', 'dailyPretest', 'studyPlan', 'targetSchools', 'legacyClaimedAt', 'updatedAt'])) ||
           // Verified Active Linked Parent updates ONLY study goals and schedule
-          (isActiveLinkedParent(studentUid) && incoming().diff(existing()).affectedKeys().hasOnly(['profile', 'studyPlan', 'updatedAt']))
+          (isActiveLinkedParent(studentUid) &&
+            incoming().diff(existing()).addedKeys().hasOnly(['profile', 'studyPlan', 'updatedAt']) &&
+            incoming().diff(existing()).changedKeys().hasOnly(['profile', 'studyPlan', 'updatedAt']))
         );
       allow delete: if isValidId(studentUid) && ((isOwner(studentUid) && isActiveUser()) || isSuperAdmin());
 
@@ -649,5 +653,40 @@ service cloud.firestore {
       allow create: if isValidId(backupId) && isAdmin() && isValidMigrationBackup(incoming(), backupId);
       allow update, delete: if false;
     }
+    // Durable activity history (survives deploys). Owner writes own only,
+    // admin reads all, students never read others. Retention enforced
+    // client-side on write/login (events 90d, screenshots 30d, last 20).
+    match /activity_history/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isOwner(uid) && isActiveUser();
+      allow delete: if isAdmin();
+      match /events/{eventId} {
+        allow get, list: if isAdmin() || isOwner(uid);
+        allow create: if isOwner(uid) && isActiveUser() &&
+          incoming().ownerUid == uid &&
+          incoming().keys().hasOnly(['category','eventType','moduleKey','title','detail','durationSec','pausedSec','meta','dateKey','createdAtMs','ownerUid','createdAt']) &&
+          incoming().title is string && incoming().title.size() <= 300 &&
+          incoming().detail is string && incoming().detail.size() <= 1000;
+        allow update: if false;
+        allow delete: if isAdmin() || isOwner(uid);
+      }
+      match /screenshots/{shotId} {
+        allow get, list: if isAdmin() || isOwner(uid);
+        allow create: if isOwner(uid) && isActiveUser() &&
+          incoming().ownerUid == uid &&
+          incoming().keys().hasOnly(['moduleKey','screenLabel','activityState','imageDataUrl','ownerUid','dateKey','createdAtMs','createdAt']) &&
+          incoming().imageDataUrl is string && incoming().imageDataUrl.size() <= 81920;
+        allow update: if false;
+        allow delete: if isAdmin() || isOwner(uid);
+      }
+      match /daily/{dateKey} {
+        allow get, list: if isAdmin() || isOwner(uid);
+        allow create, update: if isOwner(uid) && isActiveUser() &&
+          incoming().ownerUid == uid && incoming().dateKey == dateKey;
+        allow delete: if isAdmin();
+      }
+    }
+
   }
 }

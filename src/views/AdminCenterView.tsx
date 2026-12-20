@@ -93,6 +93,7 @@ import { CurfewAdminSettings, DailyPretestAdminSettings } from '../components/Da
 import { AdminGradePlanSettings } from '../components/GradeCountdownCard';
 import { QuestionImportModal } from '../components/QuestionImportModal';
 import { AdminActivityMonitorPanel } from '../components/AdminActivityMonitorPanel';
+import { AdminOverviewPanel } from '../components/AdminOverviewPanel';
 import {
   AdminUserPasswordActionModal,
   CreateUserWithPasswordModal,
@@ -134,6 +135,7 @@ interface AdminCenterViewProps {
 }
 
 type AdminTab =
+  | 'overview'
   | 'monitor'
   | 'users'
   | 'academic_qc'
@@ -174,7 +176,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [confirmNewPin, setConfirmNewPin] = useState('');
   const [pinChangeMsg, setPinChangeMsg] = useState<string | null>(null);
 
-  const [tab, setTab] = useState<AdminTab>('users');
+  const [tab, setTab] = useState<AdminTab>('overview');
   const [provisionSteps, setProvisionSteps] = useState<ProvisionProgress[]>([]);
   const [isProvisioning, setIsProvisioning] = useState(false);
   const [provisionError, setProvisionError] = useState<string | null>(null);
@@ -188,6 +190,8 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
   const [parentLinks, setParentLinks] = useState<AdminParentLinkRecord[]>([]);
   const [userSearch, setUserSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'ALL' | UserRole>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | AccountStatus>('ALL');
+  const [gradeFilter, setGradeFilter] = useState<'ALL' | 'P4' | 'P5' | 'P6' | 'NONE'>('ALL');
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [auditStatusFilter, setAuditStatusFilter] = useState<'ALL' | 'BLOCKED' | 'FAILURE' | 'SUCCESS'>('ALL');
   const [securityData, setSecurityData] = useState<AdminSecurityDashboardData | null>(null);
@@ -864,6 +868,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 w-fit">
         {(
           [
+            { key: 'overview', label: 'ภาพรวม & เครื่องมือครบวงจร' },
             {
               key: 'monitor',
               label: 'ติดตามผู้ใช้งาน & ภาพหน้าจอ',
@@ -910,6 +915,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       )}
 
       {/* ==================== TAB 0: LIVE MONITOR, ACTIVITY & SCREEN SNAPSHOTS ==================== */}
+      {tab === 'overview' && <AdminOverviewPanel managedUsers={managedUsers} />}
       {tab === 'monitor' && <AdminActivityMonitorPanel managedUsers={managedUsers} />}
 
       {/* ==================== TAB 0.5: ACADEMIC QUALITY CONTROL (V3.0.5) ==================== */}
@@ -1116,6 +1122,16 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
               </div>
             </div>
 
+            <div className="mt-3 flex flex-wrap gap-2">
+              <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as any)} className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2 text-xs">
+                <option value="ALL">ทุกสถานะ</option><option value="ACTIVE">ใช้งานอยู่</option>
+                <option value="PENDING_APPROVAL">รออนุมัติ</option><option value="SUSPENDED">ระงับ</option>
+              </select>
+              <select value={gradeFilter} onChange={(e) => setGradeFilter(e.target.value as any)} className="min-h-[38px] rounded-lg border border-slate-200 bg-white px-2 text-xs">
+                <option value="ALL">ทุกชั้น</option><option value="P4">ป.4</option><option value="P5">ป.5</option>
+                <option value="P6">ป.6</option><option value="NONE">ยังไม่เลือกชั้น</option>
+              </select>
+            </div>
             <div className="mt-4 overflow-x-auto">
               <table className="w-full min-w-[920px] border-collapse text-left text-xs">
                 <thead>
@@ -1132,6 +1148,9 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                   {managedUsers
                     .filter((u) => {
                       if (roleFilter !== 'ALL' && u.role !== roleFilter) return false;
+                      if (statusFilter !== 'ALL' && u.status !== statusFilter) return false;
+                      if (gradeFilter === 'NONE' && u.gradeLevel) return false;
+                      if (gradeFilter !== 'ALL' && gradeFilter !== 'NONE' && u.gradeLevel !== gradeFilter) return false;
                       const kw = userSearch.trim().toLowerCase();
                       if (!kw) return true;
                       return (

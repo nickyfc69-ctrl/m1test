@@ -29,6 +29,7 @@ import {
   Timestamp,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -85,6 +86,11 @@ import {
   recordFirestoreRead,
   recordFirestoreWrite,
 } from './firestoreUsage';
+import {
+  buildStudentStateCore,
+  legacyExtraKeys,
+  stripEconomyProfile,
+} from './studentStatePayload';
 
 const PENDING_SIGNUP_META_KEY = 'smart_m1_pending_signup_meta_v302';
 
@@ -311,6 +317,7 @@ function mapDocToAuthUser(id: string, data: Record<string, unknown>): AuthUser {
     createdAt: toIsoString(data.createdAt),
     updatedAt: toIsoString(data.updatedAt),
     lastLoginAt: data.lastLoginAt ? toIsoString(data.lastLoginAt) : null,
+    gradeLevel: data.gradeLevel === 'P4' || data.gradeLevel === 'P5' || data.gradeLevel === 'P6' ? data.gradeLevel : null,
   };
 }
 
@@ -1116,7 +1123,7 @@ export async function loadStudentStateFirestore(): Promise<ServerStudentState> {
 
   const stateResult: ServerStudentState = {
     ownerUserId: uid,
-    profile: (data.profile as ServerStudentState['profile']) ?? {
+    profile: (stripEconomyProfile(data.profile) as unknown as ServerStudentState['profile']) ?? {
       name: fbUser.displayName || 'นักเรียน',
       grade: 'ป.6',
       targetSchool: 'โรงเรียนเป้าหมาย ม.1',
@@ -1173,22 +1180,7 @@ export async function saveStudentStateFirestore(payload: {
   }
   const uid = fbUser.uid;
   return runSerializedForUser(uid, async () => {
-    const trimmedActive = Array.isArray(payload.activeSessions)
-      ? payload.activeSessions.slice(0, 15)
-      : [];
-    const trimmedSchools = Array.isArray(payload.targetSchools)
-      ? payload.targetSchools.slice(0, 30)
-      : [];
-
-    const coreState = stripUndefined({
-      profile: payload.profile && typeof payload.profile === 'object' ? payload.profile : {},
-      activeSessions: trimmedActive,
-      wrongBook: payload.wrongBook && typeof payload.wrongBook === 'object' ? payload.wrongBook : {},
-      dailyPretest:
-        payload.dailyPretest && typeof payload.dailyPretest === 'object' ? payload.dailyPretest : {},
-      studyPlan: payload.studyPlan && typeof payload.studyPlan === 'object' ? payload.studyPlan : {},
-      targetSchools: trimmedSchools,
-    });
+    const coreState = stripUndefined(buildStudentStateCore(payload));
 
     const nextHash = JSON.stringify(coreState);
     const stateChanged = lastStudentStateHashByUser.get(uid) !== nextHash;
@@ -1220,7 +1212,22 @@ export async function saveStudentStateFirestore(payload: {
         recordFirestoreWrite(1);
         lastStudentStateHashByUser.set(uid, nextHash);
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, statePath);
+        // Self-heal legacy docs: extra top-level keys / economy profile keys
+        // make the merged incoming doc fail rules validation forever.
+        // Remove extra keys in the same update that writes the clean core.
+        try {
+          const snap = await getDoc(doc(firestoreDb, 'student_states', uid));
+          if (!snap.exists()) throw err;
+          const extra = legacyExtraKeys(snap.data() as Record<string, unknown>);
+          if (extra.length === 0) throw err;
+          const repair: Record<string, unknown> = { ...coreState, updatedAt: serverTimestamp() };
+          for (const k of extra) repair[k] = deleteField();
+          await updateDoc(doc(firestoreDb, 'student_states', uid), repair);
+          recordFirestoreWrite(1);
+          lastStudentStateHashByUser.set(uid, nextHash);
+        } catch {
+          handleFirestoreError(err, OperationType.UPDATE, statePath);
+        }
       }
     }
 
@@ -1645,7 +1652,7 @@ export async function getParentChildrenFirestore(): Promise<{ children: LinkedCh
         username: String(link.studentUsername || 'student'),
         displayName: String(link.studentName || 'นักเรียน'),
         lastLoginAt: toIsoString(stateData.updatedAt),
-        profile: (stateData.profile as LinkedChildSummary['profile']) ?? {
+        profile: (stripEconomyProfile(stateData.profile) as unknown as LinkedChildSummary['profile']) ?? {
           name: String(link.studentName || 'นักเรียน'),
           grade: 'ป.6',
           targetSchool: 'โรงเรียนเป้าหมาย ม.1',
@@ -1740,7 +1747,7 @@ export async function updateParentChildGoalsFirestore(
   // Enforced by firestore.rules: linked parent may ONLY update ['profile', 'studyPlan', 'updatedAt']
   try {
     await updateDoc(ref, {
-      profile: stripUndefined(nextProfile),
+      profile: stripUndefined(stripEconomyProfile(nextProfile)),
       studyPlan: stripUndefined(nextStudyPlan),
       updatedAt: serverTimestamp(),
     });
@@ -3044,12 +3051,12 @@ export async function runIdempotentSqliteToFirestoreMigration(): Promise<Migrati
       await setDoc(stRef, {
         ...stripUndefined({
           ownerUid: safeUid,
-          profile: st.profile || {},
-          activeSessions: (st.activeSessions || []).slice(0, 20),
+          profile: stripEconomyProfile(st.profile),
+          activeSessions: (Array.isArray(st.activeSessions) ? st.activeSessions.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []).slice(0, 20),
           wrongBook: st.wrongBook || {},
           dailyPretest: st.dailyPretest || {},
           studyPlan: st.studyPlan || {},
-          targetSchools: (st.targetSchools || []).slice(0, 30),
+          targetSchools: (Array.isArray(st.targetSchools) ? st.targetSchools.filter((x) => x && typeof x === 'object' && !Array.isArray(x)) : []).slice(0, 30),
           ...(st.legacyClaimedAt ? { legacyClaimedAt: st.legacyClaimedAt.slice(0, 64) } : {}),
         }),
         createdAt: serverTimestamp(),

@@ -260,7 +260,7 @@ export function curfewBlockedBody(status: CurfewStatus | null) {
 export function recordCurfewUnlock(
   db: DatabaseSync,
   uid: string,
-  source: 'admin_code' | 'parent_code' | 'parent_button',
+  source: 'admin_code' | 'parent_code' | 'parent_button' | 'admin_button',
   unlockedBy: string | null,
   now: number = Date.now()
 ): void {
