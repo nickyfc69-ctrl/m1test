@@ -171,14 +171,19 @@ export function normalizeEconomyState(raw: unknown): EconomyState | null {
   const chest = asRecord(rec.chest) ?? {};
   const missionsRaw = Array.isArray(rec.missions) ? rec.missions : [];
   return {
-    wallet: {
-      coins: Math.max(0, num(wallet.coins)),
-      xp: Math.max(0, num(wallet.xp)),
-      level: Math.max(1, num(wallet.level, 1)),
-      levelTitleTh: str(wallet.levelTitleTh),
-      xpIntoLevel: Math.max(0, num(wallet.xpIntoLevel)),
-      xpForNextLevel: Math.max(1, num(wallet.xpForNextLevel, 150)),
-    },
+    wallet: (() => {
+      // เลเวลคำนวณจาก XP เซิร์ฟเวอร์เสมอ ไม่เชื่อค่า level ในแคช/ข้อมูลเก่า
+      // (แคชเก่าอาจมี Lv.99 ทั้งที่ XP=0)
+      const xp = Math.max(0, num(wallet.xp));
+      return {
+        coins: Math.max(0, num(wallet.coins)),
+        xp,
+        level: Math.floor(xp / 150) + 1,
+        levelTitleTh: str(wallet.levelTitleTh),
+        xpIntoLevel: xp % 150,
+        xpForNextLevel: 150,
+      };
+    })(),
     inventory: {
       ownedSkins: strArray(inv.ownedSkins),
       equippedSkin: str(inv.equippedSkin, DEFAULT_SKIN_ID) || DEFAULT_SKIN_ID,

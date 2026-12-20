@@ -51,7 +51,7 @@ export default function GameSoundToggle({ dark = false, showVolume = true }: { d
         {on ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
         {on ? '🔊 เสียงเปิด' : '🔇 เสียงปิด'}
       </button>
-      {showVolume && on && (
+      {showVolume && (
         <input
           type="range"
           min={0}
@@ -62,6 +62,7 @@ export default function GameSoundToggle({ dark = false, showVolume = true }: { d
           onChange={(e) => {
             const v = Number(e.target.value) / 100;
             setVolume(v);
+            setOn(v > 0);
             setGameSoundVolume(v);
           }}
           onMouseUp={() => playClickSound()}

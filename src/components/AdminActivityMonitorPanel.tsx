@@ -795,7 +795,7 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                   <div className="text-[11px] text-slate-500">โปรไฟล์เกม Arena</div>
                   <div className="mt-1 text-xs font-bold text-slate-900 tabular-nums">
                     {inspectorProfile
-                      ? `Lv.${Number(inspectorProfile.level ?? 1)} · ${Number(inspectorProfile.coins ?? 0)} เหรียญ`
+                      ? `Lv.${Math.floor(Math.max(0, Number(inspectorProfile.xp ?? 0)) / 150) + 1} · ${Number(inspectorProfile.coins ?? 0)} เหรียญ`
                       : 'ยังไม่ได้เล่นเกม'}
                   </div>
                   {inspectorProfile && (

@@ -238,6 +238,11 @@ function asNumber(value: unknown): number | null {
 }
 
 function normalizeDeadlineAt(value: unknown, timeLeftSec: number | null): number | null {
+  // Prefer relative timeLeftSec: a device clock ahead of the server must not
+  // make a fresh blitz run look already expired. Server judges real expiry.
+  if (timeLeftSec !== null && timeLeftSec > 0) {
+    return Date.now() + timeLeftSec * 1000;
+  }
   const numeric = asNumber(value);
   if (numeric !== null && numeric > 0) {
     // Tolerate epoch seconds as well as epoch milliseconds.

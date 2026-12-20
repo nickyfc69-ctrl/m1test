@@ -104,6 +104,8 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
   const runIdRef = useRef<string | null>(null);
   const deadlineRef = useRef<number | null>(null);
   const lastTickSecRef = useRef<number>(-1);
+  const startGenerationRef = useRef<number>(0);
+  const lastExpiryFinishRef = useRef<number>(0);
   const wrongTimerRef = useRef<number | null>(null);
   const flashTimerRef = useRef<number | null>(null);
 
@@ -117,8 +119,14 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
   }, []);
 
   const applyClock = useCallback((nextDeadlineAt: number | null, timeLeftSec: number | null) => {
+    // Prefer the server's relative timeLeftSec over its absolute deadline:
+    // a device clock ahead of the server would otherwise make the board
+    // expire (and vanish into the summary) the instant it appears.
+    // The server still judges every attempt against its own deadline.
     const deadline =
-      nextDeadlineAt ?? (timeLeftSec !== null ? Date.now() + timeLeftSec * 1000 : null);
+      timeLeftSec !== null && timeLeftSec > 0
+        ? Date.now() + timeLeftSec * 1000
+        : nextDeadlineAt;
     deadlineRef.current = deadline;
     setDeadlineAt(deadline);
     if (deadline !== null) {
@@ -176,6 +184,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
 
   const startRun = useCallback(
     async (targetDeckId: MatchDeckId) => {
+      const generation = ++startGenerationRef.current;
       const prevRunId = runIdRef.current;
       const prevFinished = finishedRef.current;
       setPhase('LOADING');
@@ -202,7 +211,12 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
 
       try {
         const res = await startArenaRun({ mode: 'match', deckId: targetDeckId });
-        if (!mountedRef.current) return;
+        // A newer start (double mount / deck switch) superseded this one:
+        // never let the stale response replace or close the live board.
+        if (!mountedRef.current || generation !== startGenerationRef.current) return;
+        if (!res.cards || res.cards.length === 0) {
+          throw new Error('เซิร์ฟเวอร์แจกการ์ดไม่สำเร็จ กรุณากดลองเริ่มใหม่');
+        }
         runIdRef.current = res.runId;
         setRunId(res.runId);
         setCards(res.cards ?? []);
@@ -219,11 +233,11 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
         playMatchStartSound();
         setPhase('PLAYING');
       } catch (err) {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || generation !== startGenerationRef.current) return;
         setLoadError(errorMessage(err, 'เริ่มรอบจับคู่บนเซิร์ฟเวอร์ไม่สำเร็จ กรุณาลองใหม่'));
         setPhase('ERROR');
       } finally {
-        if (mountedRef.current) setBusy(false);
+        if (mountedRef.current && generation === startGenerationRef.current) setBusy(false);
       }
     },
     [applyClock]
@@ -248,9 +262,16 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
         playTickUrgent();
       }
       if (left <= 0) {
-        window.clearInterval(interval);
-        playTimeoutSound();
-        void finishRun();
+        // Keep ticking so a failed finish retries instead of leaving a
+        // dead board; finishRun itself is busy/finished-guarded.
+        if (lastTickSecRef.current !== 0) {
+          lastTickSecRef.current = 0;
+          playTimeoutSound();
+        }
+        if (Date.now() - lastExpiryFinishRef.current >= 3000) {
+          lastExpiryFinishRef.current = Date.now();
+          void finishRun();
+        }
       }
     }, 250);
     return () => window.clearInterval(interval);
