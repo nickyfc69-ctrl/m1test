@@ -153,7 +153,7 @@ export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {
     stage: 2,
     titleTh: 'ร่างที่ 2 · อัศวินเหมียวนักปราชญ์',
-    perkTh: 'ปลดล็อกที่ Lv.3 · รับโบนัส +5 เหรียญเมื่อชนะบอสหรือขึ้นชั้นหอคอย',
+    perkTh: 'ปลดล็อกที่ Lv.3 · ร่างอัศวินสุดเท่ (รางวัลเหรียญ/XP มาจากเซิร์ฟเวอร์เท่านั้น)',
     imageSrc: PET_KNIGHT_IMAGE_SRC,
     minLevel: 3,
     nextStageLevel: 6,
@@ -161,7 +161,7 @@ export const PET_EVOLUTIONS: PetEvolutionInfo[] = [
   {
     stage: 3,
     titleTh: 'ร่างที่ 3 · มหาปราชญ์เหมียวเจ้าปัญญา',
-    perkTh: 'ปลดล็อกที่ Lv.6 · รับโบนัส +12 เหรียญและ +10% XP ทุกรอบเกม',
+    perkTh: 'ปลดล็อกที่ Lv.6 · ร่างมหาปราชญ์สูงสุด (รางวัลเหรียญ/XP มาจากเซิร์ฟเวอร์เท่านั้น)',
     imageSrc: PET_SAGE_IMAGE_SRC,
     minLevel: 6,
     nextStageLevel: null,
@@ -503,8 +503,8 @@ function buildFreshDailyQuests(): DailyQuestItem[] {
       titleTh: 'ตอบถูกในลานเกมครบ 5 ข้อ',
       target: 5,
       progress: 0,
-      rewardCoins: 60,
-      rewardXp: 70,
+      rewardCoins: 0,
+      rewardXp: 0,
       claimed: false,
     },
     {
@@ -512,8 +512,8 @@ function buildFreshDailyQuests(): DailyQuestItem[] {
       titleTh: 'ทำคอมโบถูกติดกัน 3 ข้อ (ปล่อยท่าไม้ตาย)',
       target: 3,
       progress: 0,
-      rewardCoins: 80,
-      rewardXp: 90,
+      rewardCoins: 0,
+      rewardXp: 0,
       claimed: false,
     },
     {
@@ -521,8 +521,8 @@ function buildFreshDailyQuests(): DailyQuestItem[] {
       titleTh: 'เล่นโหมดใดก็ได้จนจบ 1 รอบ (บอส / หอคอย / จับคู่ / Speed Blitz)',
       target: 1,
       progress: 0,
-      rewardCoins: 110,
-      rewardXp: 120,
+      rewardCoins: 0,
+      rewardXp: 0,
       claimed: false,
     },
   ];
@@ -693,14 +693,11 @@ export function applyArenaAnswerProgress(
     return q;
   });
 
-  const speedBonus = params.isCorrect && params.speedCrit ? 4 : 0;
-  const earnedCoins = params.isCorrect ? (params.currentCombo >= 3 ? 12 : 8) + speedBonus : 0;
-  const earnedXp = params.isCorrect ? (params.currentCombo >= 3 ? 18 : 12) + speedBonus : 2;
-
+  // โหมดฝึกในเครื่องไม่ให้เหรียญ/XP (server-authoritative economy)
+  // เก็บเฉพาะสถิติ คอมโบ เหรียญตรา และความคืบหน้าภารกิจเชิงตกแต่ง
+  void params.speedCrit;
   return syncBadges({
     ...profile,
-    xp: profile.xp + earnedXp,
-    coins: profile.coins + earnedCoins,
     totalArenaAnswered: profile.totalArenaAnswered + 1,
     totalArenaCorrect: profile.totalArenaCorrect + (params.isCorrect ? 1 : 0),
     bestCombo: Math.max(profile.bestCombo, params.currentCombo),
@@ -760,18 +757,12 @@ export function applyArenaRunCompletion(
     }
   }
 
-  // Apply evolution passive & Pet XP Boost
-  const evo = getPetEvolution(profile.xp);
-  const evoCoinBonus = countsForQuest ? (evo.stage === 3 ? 12 : evo.stage === 2 ? 5 : 0) : 0;
-  const hasBoost = profile.petXpBoostRuns > 0 && params.bonusXp > 0;
-  const xpMultiplier = (evo.stage === 3 ? 1.1 : 1) * (hasBoost ? 1.25 : 1);
-  const finalBonusXp = Math.round(Math.max(0, params.bonusXp) * xpMultiplier);
-
+  // โหมดฝึกในเครื่องไม่ให้เหรียญ/XP: bonusCoins/bonusXp เป็นค่าแสดงผลเก่า ไม่นำไปบวกยอด
+  // ยอดจริงเปลี่ยนเฉพาะจากเซิร์ฟเวอร์ (แมตช์/ภารกิจ/หีบ/ขนมคู่หู)
+  void params.bonusCoins;
+  void params.bonusXp;
   return syncBadges({
     ...profile,
-    xp: profile.xp + finalBonusXp,
-    coins: profile.coins + Math.max(0, params.bonusCoins) + evoCoinBonus,
-    petXpBoostRuns: hasBoost ? Math.max(0, profile.petXpBoostRuns - 1) : profile.petXpBoostRuns,
     bossDefeats: nextBossDefeats,
     bossStars: nextBossStars,
     bestBlitzScore:
@@ -807,36 +798,21 @@ export function feedOrPlayWithPet(
   action: 'pet' | 'feed'
 ): { ok: boolean; reason?: string; nextProfile: GameArenaProfile } {
   if (action === 'pet') {
-    const nextAffection = Math.min(100, profile.petAffection + 10);
+    // ลูบหัวเป็นความผูกพันเชิงตกแต่งในเครื่องเท่านั้น ไม่เกี่ยวกับเหรียญ/XP
     return {
       ok: true,
       nextProfile: syncBadges({
         ...profile,
-        petAffection: nextAffection,
+        petAffection: Math.min(100, profile.petAffection + 10),
         petMood: 'cheering',
       }),
     };
   }
-
-  const TREAT_COST = 25;
-  if (profile.coins < TREAT_COST) {
-    return {
-      ok: false,
-      reason: `ต้องใช้ ${TREAT_COST} เหรียญสำหรับขนมปลาคู่หู`,
-      nextProfile: profile,
-    };
-  }
-
+  // ให้ขนมต้องทำผ่านเซิร์ฟเวอร์ (POST /api/economy/pet/treat) เท่านั้น
   return {
-    ok: true,
-    nextProfile: syncBadges({
-      ...profile,
-      coins: profile.coins - TREAT_COST,
-      xp: profile.xp + 15,
-      petAffection: Math.min(100, profile.petAffection + 30),
-      petXpBoostRuns: Math.min(5, profile.petXpBoostRuns + 1),
-      petMood: 'excited',
-    }),
+    ok: false,
+    reason: 'ต้องทำผ่านเซิร์ฟเวอร์ กรุณาเชื่อมต่ออินเทอร์เน็ตแล้วลองอีกครั้ง',
+    nextProfile: profile,
   };
 }
 
@@ -876,125 +852,13 @@ export function openArenaTreasureChest(
   usedFreeDaily?: boolean;
   costPaid?: number;
 } {
-  const today = getBangkokDateKey();
-  const quota = getDailyChestQuota(profile);
-  if (quota.remainingToday <= 0) {
-    return {
-      ok: false,
-      reason: `เปิดหีบสมบัติครบโควตาสูงสุด ${MAX_DAILY_CHEST_OPENS} ครั้งของวันนี้แล้ว กลับมาเปิดใหม่พรุ่งนี้นะครับ`,
-      nextProfile: profile,
-    };
-  }
-
-  const isFree = quota.freeAvailable;
-  if (!isFree && profile.coins < CHEST_SPIN_COST) {
-    return {
-      ok: false,
-      reason: `ต้องใช้ ${CHEST_SPIN_COST} เหรียญเพื่อเปิดหีบสมบัติเพิ่ม (หรือรอรับฟรีพรุ่งนี้)`,
-      nextProfile: profile,
-    };
-  }
-
-  const costPaid = isFree ? 0 : CHEST_SPIN_COST;
-  const baseCoins = profile.coins - costPaid;
-  const unownedAccessories = PET_ACCESSORIES.filter(
-    (acc) => !profile.ownedAccessories.includes(acc.id)
-  );
-  const roll = Math.random();
-
-  let reward: ChestRewardResult;
-  const nextPowerUps = { ...profile.powerUps };
-  let nextOwnedAccessories = [...profile.ownedAccessories];
-  let nextXpBoost = profile.petXpBoostRuns;
-  let nextAffection = profile.petAffection;
-
-  if (roll < 0.16) {
-    if (unownedAccessories.length > 0) {
-      const picked = unownedAccessories[Math.floor(Math.random() * unownedAccessories.length)];
-      nextOwnedAccessories = [...nextOwnedAccessories, picked.id];
-      reward = {
-        id: `acc-${picked.id}`,
-        rarity: 'epic',
-        titleTh: `สมบัติระดับตำนาน! ปลดล็อก “${picked.nameTh}”`,
-        detailTh: 'ใส่ให้คู่หูได้ทันทีในตู้เสื้อผ้า + รับโบนัส 30 XP',
-        coinsAwarded: 0,
-        xpAwarded: 30,
-        accessoryAwarded: picked.id,
-      };
-    } else {
-      nextPowerUps.fiftyFifty += 2;
-      nextPowerUps.heartTimeBoost += 2;
-      reward = {
-        id: 'epic-powerup-crate',
-        rarity: 'epic',
-        titleTh: 'ลังยุทธภัณฑ์ระดับตำนาน!',
-        detailTh: 'รับ ตัดช้อยส์ 50:50 ×2 + หัวใจ/เวลา ×2 + 25 เหรียญ + 25 XP',
-        coinsAwarded: 25,
-        xpAwarded: 25,
-        powerUpAwarded: { fiftyFifty: 2, heartTimeBoost: 2 },
-      };
-    }
-  } else if (roll < 0.26) {
-    reward = {
-      id: 'jackpot-coins',
-      rarity: 'epic',
-      titleTh: 'ถุงทองคำมหาปราชญ์! (+90 เหรียญ)',
-      detailTh: 'แจ็คพอตหายาก 10%! รับเหรียญทอง 90 เหรียญ + 30 XP',
-      coinsAwarded: 90,
-      xpAwarded: 30,
-    };
-  } else if (roll < 0.52) {
-    nextPowerUps.fiftyFifty += 2;
-    nextPowerUps.heartTimeBoost += 1;
-    reward = {
-      id: 'powerup-pro-pack',
-      rarity: 'rare',
-      titleTh: 'ชุดยุทธภัณฑ์พิชิตบอส!',
-      detailTh: 'รับ ตัดช้อยส์ 50:50 ×2 + หัวใจ/เวลา ×1 + 20 เหรียญ + 20 XP',
-      coinsAwarded: 20,
-      xpAwarded: 20,
-      powerUpAwarded: { fiftyFifty: 2, heartTimeBoost: 1 },
-    };
-  } else if (roll < 0.78) {
-    nextXpBoost = Math.min(5, nextXpBoost + 2);
-    nextAffection = Math.min(100, nextAffection + 35);
-    reward = {
-      id: 'royal-treat',
-      rarity: 'rare',
-      titleTh: 'ชุดขนมปลาทองคำคู่หู!',
-      detailTh: 'รับบัฟ XP +25% นาน 2 รอบ + ความผูกพันคู่หู +35 + 25 เหรียญ + 25 XP',
-      coinsAwarded: 25,
-      xpAwarded: 25,
-      xpBoostAdded: 2,
-    };
-  } else {
-    nextPowerUps.hintRadar += 2;
-    reward = {
-      id: 'coins-and-radar',
-      rarity: 'common',
-      titleTh: 'หีบเหรียญและเรดาร์คำใบ้!',
-      detailTh: 'รับ 35 เหรียญ + เรดาร์เปิดคำใบ้ ×2 + 15 XP',
-      coinsAwarded: 35,
-      xpAwarded: 15,
-      powerUpAwarded: { hintRadar: 2 },
-    };
-  }
-
-  const nextProfile = syncBadges({
-    ...profile,
-    coins: baseCoins + reward.coinsAwarded,
-    xp: profile.xp + reward.xpAwarded,
-    powerUps: nextPowerUps,
-    ownedAccessories: nextOwnedAccessories,
-    petXpBoostRuns: nextXpBoost,
-    petAffection: nextAffection,
-    lastDailyChestDate: today,
-    dailyChestOpensToday: quota.usedToday + 1,
-    chestsOpened: profile.chestsOpened + 1,
-    petMood: reward.rarity === 'epic' ? 'excited' : 'proud',
-  });
-
-  return { ok: true, nextProfile, reward, usedFreeDaily: isFree, costPaid };
+  // หีบสมบัติเปิดผ่านเซิร์ฟเวอร์ (POST /api/economy/chest/open) เท่านั้น
+  // ห้ามสุ่ม/ให้รางวัลในเครื่องอีกต่อไป
+  return {
+    ok: false,
+    reason: 'ต้องทำผ่านเซิร์ฟเวอร์ กรุณาเชื่อมต่ออินเทอร์เน็ตแล้วลองอีกครั้ง',
+    nextProfile: profile,
+  };
 }
 
 export interface LocalCoinLedgerEntry {

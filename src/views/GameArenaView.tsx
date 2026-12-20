@@ -30,6 +30,7 @@ import {
   ShieldAlert,
   History,
   Users,
+  RefreshCw,
 } from 'lucide-react';
 import {
   CHOICE_LABELS,
@@ -52,10 +53,8 @@ import {
   ArenaBossConfig,
   BOMB_DEFUSAL_IMAGE_SRC,
   CHEST_SPIN_COST,
-  ChestRewardResult,
   GameArenaProfile,
   MATCH_DECKS,
-  MAX_DAILY_CHEST_OPENS,
   MatchDeckId,
   PET_ACCESSORIES,
   PET_IMAGE_SRC,
@@ -64,7 +63,6 @@ import {
   PowerUpKey,
   TOWER_FORTRESS_IMAGE_SRC,
   TREASURE_CHEST_IMAGE_SRC,
-  appendLocalCoinLedger,
   applyArenaAnswerProgress,
   applyArenaRunCompletion,
   feedOrPlayWithPet,
@@ -72,11 +70,9 @@ import {
   getLevelInfo,
   getPetEvolution,
   loadArenaProfile,
-  openArenaTreasureChest,
   saveArenaProfile,
 } from '../lib/gameArenaEngine';
 import {
-  isGameSoundEnabled,
   playBossHit,
   playChestOpen,
   playCoinCollect,
@@ -86,8 +82,13 @@ import {
   playTickUrgent,
   playVictoryFanfare,
   playWrongBuzz,
-  setGameSoundEnabled,
+  playLevelUpSound,
+  playMatchStartSound,
+  playPlayerDamageSound,
+  playStreakSound,
+  playTimeoutSound,
 } from '../lib/gameSoundFx';
+import GameSoundToggle from '../components/game/GameSoundToggle';
 import { ConfettiBurst } from '../components/ConfettiBurst';
 import { ExplanationModeBox } from '../components/ExplanationModeBox';
 import { QuestionIllustration } from '../components/QuestionIllustration';
@@ -106,11 +107,23 @@ import { AiBossDuel } from '../components/game/AiBossDuel';
 import { ShopPanel } from '../components/game/ShopPanel';
 import { getEquippedAvatar } from '../lib/gameShop';
 import {
+  ECONOMY_OFFLINE_MESSAGE,
+  EconomyReward,
+  EconomyState,
+  catalogPrice,
+  claimEconomyMission,
+  ensureEconomyWithLegacyImport,
+  equipEconomyItem,
+  isEconomyOfflineError,
+  loadCachedEconomy,
+  openEconomyChest,
+  purchaseEconomyItem,
+  treatEconomyPet,
+} from '../lib/economyClient';
+import {
   CoinBreakdownItem,
-  CoinLedgerSourceType,
   captureAndUploadScreenSnapshot,
   logUserActivityEvent,
-  logUserCoinLedger,
   logUserGameRun,
 } from '../lib/activityMonitorClient';
 
@@ -330,7 +343,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   onProfileChange,
 }) => {
   const [profile, setProfile] = useState<GameArenaProfile>(() => loadArenaProfile(userId));
-  const [soundOn, setSoundOn] = useState<boolean>(() => isGameSoundEnabled());
   const [phase, setPhase] = useState<ArenaPhase>('HUB');
   const [hubTab, setHubTab] = useState<HubTab>('bosses');
   const [confettiKey, setConfettiKey] = useState<number>(0);
@@ -355,8 +367,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [maxCombo, setMaxCombo] = useState(0);
   const [correctCount, setCorrectCount] = useState(0);
   const [answeredCount, setAnsweredCount] = useState(0);
-  const [runCoins, setRunCoins] = useState(0);
-  const [runXp, setRunXp] = useState(0);
   const [blitzTimeLeft, setBlitzTimeLeft] = useState(BLITZ_START_SECONDS);
   const [submittingAnswer, setSubmittingAnswer] = useState(false);
   const [revealed, setRevealed] = useState<RevealedStepState | null>(null);
@@ -370,18 +380,23 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const [towerSubject, setTowerSubject] = useState<TowerSubjectFilter>('onet');
   const [matchDeckId, setMatchDeckId] = useState<MatchDeckId>('english_onet');
   const [bombDeckKey, setBombDeckKey] = useState<BombDeckKey>('all');
-  const [lastChestReward, setLastChestReward] = useState<ChestRewardResult | null>(null);
+  const [lastChestReward, setLastChestReward] = useState<EconomyReward | null>(null);
   const [chestImgFailed, setChestImgFailed] = useState(false);
   const [towerBannerFailed, setTowerBannerFailed] = useState(false);
   const [bombBannerFailed, setBombBannerFailed] = useState(false);
-  const [ledgerRefreshKey, setLedgerRefreshKey] = useState(0);
+  const [ledgerRefreshKey] = useState(0);
+
+  // Server-authoritative economy (เหรียญ/XP/ไอเทม/ภารกิจ/หีบ จากเซิร์ฟเวอร์เท่านั้น)
+  const [economy, setEconomy] = useState<EconomyState | null>(() => loadCachedEconomy(userId));
+  const [economyOffline, setEconomyOffline] = useState(false);
+  const [economyBusy, setEconomyBusy] = useState<string | null>(null);
+  const [economyNotice, setEconomyNotice] = useState<string | null>(null);
+  const economySeqRef = useRef(0);
 
   const blitzTimerRef = useRef<number | null>(null);
   const runStartMsRef = useRef<number>(Date.now());
   const sideGameStartMsRef = useRef<number>(Date.now());
   const questionStartMsRef = useRef<number>(Date.now());
-  const runCoinsRef = useRef(0);
-  const runXpRef = useRef(0);
   const correctRef = useRef(0);
   const answeredRef = useRef(0);
   const maxComboRef = useRef(0);
@@ -404,34 +419,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     totalAnswered: p.totalArenaAnswered,
   }), []);
 
-  const recordCoinTransaction = useCallback(
-    (entry: {
-      direction: 'EARN' | 'SPEND';
-      sourceType: CoinLedgerSourceType;
-      sourceLabel: string;
-      deltaCoins: number;
-      deltaXp?: number;
-      balanceAfter: number;
-      detail?: string;
-      breakdown?: CoinBreakdownItem[];
-    }) => {
-      appendLocalCoinLedger(userId, {
-        sourceType: entry.sourceType,
-        sourceLabel: entry.sourceLabel,
-        deltaCoins: entry.deltaCoins,
-        deltaXp: entry.deltaXp ?? 0,
-        balanceAfter: entry.balanceAfter,
-        detail: entry.detail ?? '',
-        breakdown: entry.breakdown ?? null,
-      });
-      void logUserCoinLedger(entry);
-      setLedgerRefreshKey((k) => k + 1);
-    },
-    [userId]
-  );
-
-  runCoinsRef.current = runCoins;
-  runXpRef.current = runXp;
   correctRef.current = correctCount;
   answeredRef.current = answeredCount;
   maxComboRef.current = maxCombo;
@@ -460,24 +447,125 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     }, 2600);
   }, []);
 
+  /** ดึงยอดจริงจากเซิร์ฟเวอร์ (+ นำเข้าข้อมูลเดิมครั้งเดียว) แล้ว sync เข้าโปรไฟล์แสดงผล */
+  const refreshEconomy = useCallback(async () => {
+    const seq = ++economySeqRef.current;
+    try {
+      const result = await ensureEconomyWithLegacyImport(userId);
+      if (seq !== economySeqRef.current) return;
+      setEconomy(result.state);
+      setEconomyOffline(false);
+      const synced = loadArenaProfile(userId);
+      setProfile(synced);
+      onProfileChange?.(synced);
+      if (result.importedLegacy) {
+        setEconomyNotice(
+          'นำเข้าข้อมูลเดิมในเครื่องเข้าเซิร์ฟเวอร์แล้ว (เหรียญนำเข้าสูงสุด 500 เหรียญตามกติกาเซิร์ฟเวอร์)'
+        );
+      } else if (result.importError) {
+        setEconomyNotice(result.importError);
+      }
+    } catch {
+      if (seq !== economySeqRef.current) return;
+      setEconomyOffline(true);
+      setEconomy(loadCachedEconomy(userId));
+    }
+  }, [userId, onProfileChange]);
+
+  // โหลดยอดเซิร์ฟเวอร์เมื่อเข้าลานเกม / เปลี่ยนผู้ใช้
+  useEffect(() => {
+    void refreshEconomy();
+  }, [refreshEconomy]);
+
+  // กลับมาที่หน้าต่างหรือกลับลานเกมหลังแมตช์เซิร์ฟเวอร์/ร้านค้า ให้รีเฟรชยอด
+  useEffect(() => {
+    const onFocus = () => void refreshEconomy();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshEconomy]);
+
+  const prevPhaseRef = useRef<ArenaPhase>('HUB');
+  useEffect(() => {
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = phase;
+    if (phase === 'HUB' && prev !== 'HUB') void refreshEconomy();
+  }, [phase, refreshEconomy]);
+
+  /** ทำรายการ economy ผ่านเซิร์ฟเวอร์ อัปเดตจอจาก response เท่านั้น */
+  const runEconomyAction = useCallback(
+    async (
+      busyKey: string,
+      action: () => Promise<EconomyState>,
+      successText: string
+    ): Promise<boolean> => {
+      if (economyOffline) {
+        showToast(ECONOMY_OFFLINE_MESSAGE);
+        return false;
+      }
+      setEconomyBusy(busyKey);
+      try {
+        const state = await action();
+        setEconomy(state);
+        setEconomyOffline(false);
+        const synced = loadArenaProfile(userId);
+        setProfile(synced);
+        onProfileChange?.(synced);
+        showToast(successText);
+        return true;
+      } catch (err) {
+        if (isEconomyOfflineError(err)) setEconomyOffline(true);
+        showToast(err instanceof Error ? err.message : 'ทำรายการไม่สำเร็จ กรุณาลองอีกครั้ง');
+        return false;
+      } finally {
+        setEconomyBusy(null);
+      }
+    },
+    [economyOffline, onProfileChange, showToast, userId]
+  );
+
   const triggerConfetti = useCallback(() => {
     setConfettiKey((k) => k + 1);
   }, []);
 
-  const toggleSound = () => {
-    const next = !soundOn;
-    setSoundOn(next);
-    setGameSoundEnabled(next);
-    if (next) playCoinCollect();
-  };
+  // เสียงเลเวลอัปเมื่อเลเวลจากเซิร์ฟเวอร์เพิ่มขึ้น
+  const prevLevelRef = useRef<number | null>(null);
+  useEffect(() => {
+    const lv = economy?.wallet.level;
+    if (typeof lv !== 'number') return;
+    if (prevLevelRef.current !== null && lv > prevLevelRef.current) playLevelUpSound();
+    prevLevelRef.current = lv;
+  }, [economy?.wallet.level]);
 
-  const levelInfo = useMemo(() => getLevelInfo(profile.xp), [profile.xp]);
+  const levelInfo = useMemo(() => {
+    if (economy) {
+      const w = economy.wallet;
+      return {
+        level: w.level,
+        titleTh: w.levelTitleTh || getLevelInfo(w.xp).titleTh,
+        currentLevelXp: w.xpIntoLevel,
+        nextLevelXp: w.xpForNextLevel,
+        progressPct: Math.min(100, Math.round((w.xpIntoLevel / Math.max(1, w.xpForNextLevel)) * 100)),
+      };
+    }
+    return getLevelInfo(profile.xp);
+  }, [economy, profile.xp]);
   const petEvo = useMemo(() => getPetEvolution(profile.xp), [profile.xp]);
-  const chestQuota = useMemo(() => getDailyChestQuota(profile), [profile]);
+  const chestQuota = useMemo(() => {
+    if (economy) {
+      return {
+        usedToday: economy.chest.opensToday,
+        maxPerDay: economy.chest.maxOpens,
+        remainingToday: Math.max(0, economy.chest.maxOpens - economy.chest.opensToday),
+        freeAvailable: economy.chest.freeAvailable,
+        nextCost: economy.chest.nextCost,
+      };
+    }
+    return { ...getDailyChestQuota(profile), nextCost: CHEST_SPIN_COST };
+  }, [economy, profile]);
   const freeDailyChestReady = chestQuota.freeAvailable;
   const unclaimedQuestCount = useMemo(
-    () => profile.dailyQuests.filter((q) => !q.claimed && q.progress >= q.target).length,
-    [profile.dailyQuests]
+    () => (economy ? economy.missions.filter((m) => m.claimable).length : 0),
+    [economy]
   );
 
   const currentQuestion = questions[qIndex] ?? null;
@@ -494,8 +582,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     const finalCorrect = correctRef.current;
     const finalAnswered = answeredRef.current;
     const finalCombo = maxComboRef.current;
-    const bonusCoins = finalCorrect >= 5 ? 45 : 20;
-    const bonusXp = finalCorrect >= 5 ? 60 : 25;
+    // โหมดฝึกในเครื่อง: ไม่ให้เหรียญ/XP รางวัลจริงมาจากแมตช์เซิร์ฟเวอร์/ภารกิจ/หีบเท่านั้น
 
     if (finalCorrect >= 5) {
       playVictoryFanfare();
@@ -505,49 +592,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     }
 
     const activeSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
-    const prevEvo = getPetEvolution(profileRef.current.xp);
-    const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-    const totalCoins = runCoinsRef.current + bonusCoins + evoCoinBonus;
-    const totalXp = runXpRef.current + bonusXp;
     const accuracy = finalAnswered > 0 ? Math.round((finalCorrect / finalAnswered) * 100) : 0;
-
     const coinBreakdown: CoinBreakdownItem[] = [];
-    if (runCoinsRef.current > 0) {
-      coinBreakdown.push({ label: `ตอบถูกระหว่าง 60 วิ (${finalCorrect} ข้อ)`, coins: runCoinsRef.current });
-    }
-    if (bonusCoins > 0) {
-      coinBreakdown.push({
-        label: finalCorrect >= 5 ? 'โบนัสผ่านเกณฑ์ Speed Blitz' : 'โบนัสจบรอบ Speed Blitz',
-        coins: bonusCoins,
-      });
-    }
-    if (evoCoinBonus > 0) {
-      coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
-    }
 
     let updatedProfileSnap: GameArenaProfile | null = null;
     commitProfile((prev) => {
       const next = applyArenaRunCompletion(prev, {
         kind: 'blitz_finish',
-        bonusCoins,
-        bonusXp,
+        bonusCoins: 0,
+        bonusXp: 0,
         blitzScore: finalCorrect,
       });
       updatedProfileSnap = next;
       return next;
     });
-
-    const finalBalance = (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + bonusCoins + evoCoinBonus;
-    appendLocalCoinLedger(userId, {
-      sourceType: 'speed_blitz',
-      sourceLabel: 'Speed Blitz 60 วินาที',
-      deltaCoins: totalCoins,
-      deltaXp: totalXp,
-      balanceAfter: finalBalance,
-      detail: `ตอบถูก ${finalCorrect}/${finalAnswered} ข้อ · คอมโบสูงสุด x${finalCombo}`,
-      breakdown: coinBreakdown,
-    });
-    setLedgerRefreshKey((k) => k + 1);
+    const finalBalance = profileRef.current.coins;
 
     if (sessionId && !isOfflineRun) {
       submitSecureExamSession(sessionId, { elapsedSec: activeSec }).catch(() => {});
@@ -563,8 +622,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       accuracy,
       maxCombo: finalCombo,
       activeSec,
-      coinsEarned: totalCoins,
-      xpEarned: totalXp,
+      coinsEarned: 0,
+      xpEarned: 0,
       coinBreakdown,
       balanceAfter: finalBalance,
       gameProfile: buildCompactProfileSnapshot(updatedProfileSnap ?? profileRef.current),
@@ -585,8 +644,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       correctCount: finalCorrect,
       totalAnswered: finalAnswered,
       maxCombo: finalCombo,
-      earnedCoins: totalCoins,
-      earnedXp: totalXp,
+      earnedCoins: 0,
+      earnedXp: 0,
       coinBreakdown,
       blitzSubject,
     });
@@ -602,10 +661,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     blitzTimerRef.current = window.setInterval(() => {
       setBlitzTimeLeft((prev) => {
         if (prev <= 1) {
+          playTimeoutSound();
           window.setTimeout(() => finishSpeedBlitz(), 0);
           return 0;
         }
-        if (prev <= 11) {
+        if (prev <= 6) {
           playTickUrgent();
         }
         return prev - 1;
@@ -643,8 +703,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       setMaxCombo(0);
       setCorrectCount(0);
       setAnsweredCount(0);
-      setRunCoins(0);
-      setRunXp(0);
       setQIndex(0);
       runStartMsRef.current = Date.now();
       questionStartMsRef.current = Date.now();
@@ -670,14 +728,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         setIsOfflineRun(false);
         setQuestions(mcqOnly);
         playPowerUpSound();
-        setPhase('BOSS_BATTLE');
+        playMatchStartSound(); setPhase('BOSS_BATTLE');
       } catch {
         const fallback = buildOfflineFallbackQuestions(boss.subject, boss.questionCount);
         setSessionId(null);
         setIsOfflineRun(true);
         setQuestions(fallback);
         playPowerUpSound();
-        setPhase('BOSS_BATTLE');
+        playMatchStartSound(); setPhase('BOSS_BATTLE');
       } finally {
         setLoadingRun(false);
         void logUserActivityEvent({
@@ -716,8 +774,6 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       setMaxCombo(0);
       setCorrectCount(0);
       setAnsweredCount(0);
-      setRunCoins(0);
-      setRunXp(0);
       setQIndex(0);
       runStartMsRef.current = Date.now();
       questionStartMsRef.current = Date.now();
@@ -744,14 +800,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         setIsOfflineRun(false);
         setQuestions(mcqOnly);
         playPowerUpSound();
-        setPhase('SPEED_BLITZ');
+        playMatchStartSound(); setPhase('SPEED_BLITZ');
       } catch {
         const fallback = buildOfflineFallbackQuestions(target === 'onet' ? 'all' : target, 20);
         setSessionId(null);
         setIsOfflineRun(true);
         setQuestions(fallback);
         playPowerUpSound();
-        setPhase('SPEED_BLITZ');
+        playMatchStartSound(); setPhase('SPEED_BLITZ');
       } finally {
         setLoadingRun(false);
         void logUserActivityEvent({
@@ -778,8 +834,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
   const concludeBossRun = useCallback(
     (victory: boolean, boss: ArenaBossConfig) => {
-      const bonusCoins = victory ? boss.rewardCoins : Math.round(boss.rewardCoins * 0.25);
-      const bonusXp = victory ? boss.rewardXp : Math.round(boss.rewardXp * 0.35);
+      // โหมดฝึกในเครื่อง: ไม่ให้เหรียญ/XP (boss.rewardCoins/rewardXp เป็นค่าเก่า ไม่ใช้แล้ว)
       const starsEarned: 1 | 2 | 3 = hearts >= 3 ? 3 : hearts === 2 ? 2 : 1;
 
       if (victory) {
@@ -790,27 +845,10 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       }
 
       const realElapsedSec = Math.max(5, Math.round((Date.now() - runStartMsRef.current) / 1000));
-      const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = victory ? (prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0) : 0;
-      const totalCoins = runCoinsRef.current + bonusCoins + evoCoinBonus;
-      const totalXp = runXpRef.current + bonusXp;
       const finalCorrect = correctRef.current;
       const finalAnswered = answeredRef.current;
       const accuracy = finalAnswered > 0 ? Math.round((finalCorrect / finalAnswered) * 100) : 0;
-
       const coinBreakdown: CoinBreakdownItem[] = [];
-      if (runCoinsRef.current > 0) {
-        coinBreakdown.push({ label: `โจมตีตอบถูก (${finalCorrect} ข้อ)`, coins: runCoinsRef.current });
-      }
-      if (bonusCoins > 0) {
-        coinBreakdown.push({
-          label: victory ? `โบนัสพิชิตบอส ${boss.nameTh}` : 'โบนัสปลอบใจนักสู้',
-          coins: bonusCoins,
-        });
-      }
-      if (evoCoinBonus > 0) {
-        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
-      }
 
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
@@ -818,24 +856,13 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           kind: victory ? 'boss_victory' : 'boss_defeat',
           bossId: boss.id,
           bossStarsEarned: victory ? starsEarned : undefined,
-          bonusCoins,
-          bonusXp,
+          bonusCoins: 0,
+          bonusXp: 0,
         });
         updatedProfileSnap = next;
         return next;
       });
-
-      const finalBalance = (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + bonusCoins + evoCoinBonus;
-      appendLocalCoinLedger(userId, {
-        sourceType: 'boss_battle',
-        sourceLabel: `ดวลบอส: ${boss.nameTh}`,
-        deltaCoins: totalCoins,
-        deltaXp: totalXp,
-        balanceAfter: finalBalance,
-        detail: `${victory ? `ชนะ ${starsEarned} ดาว` : 'จบรอบ'} · ถูก ${finalCorrect}/${finalAnswered} ข้อ`,
-        breakdown: coinBreakdown,
-      });
-      setLedgerRefreshKey((k) => k + 1);
+      const finalBalance = profileRef.current.coins;
 
       if (sessionId && !isOfflineRun) {
         submitSecureExamSession(sessionId, { elapsedSec: realElapsedSec }).catch(() => {});
@@ -852,8 +879,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         maxCombo: maxComboRef.current,
         starsEarned: victory ? starsEarned : 0,
         activeSec: realElapsedSec,
-        coinsEarned: totalCoins,
-        xpEarned: totalXp,
+        coinsEarned: 0,
+        xpEarned: 0,
         coinBreakdown,
         balanceAfter: finalBalance,
         meta: { bossId: boss.id, heartsRemaining: hearts },
@@ -875,8 +902,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         correctCount: finalCorrect,
         totalAnswered: finalAnswered,
         maxCombo: maxComboRef.current,
-        earnedCoins: totalCoins,
-        earnedXp: totalXp,
+        earnedCoins: 0,
+        earnedXp: 0,
         coinBreakdown,
         bossConfig: boss,
       });
@@ -920,15 +947,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         const nextMaxCombo = Math.max(maxCombo, nextCombo);
         const speedCrit = isCorrect && qElapsedSec <= 10;
         const isCrit = isCorrect && (nextCombo >= 3 || speedCrit);
-        const gainCoins = isCorrect ? (nextCombo >= 3 ? 12 : 8) + (speedCrit ? 4 : 0) : 0;
-        const gainXp = isCorrect ? (nextCombo >= 3 ? 18 : 12) + (speedCrit ? 4 : 0) : 2;
+        // โหมดฝึก: ไม่สะสมเหรียญ/XP ระหว่างรอบ
 
         setCombo(nextCombo);
         setMaxCombo(nextMaxCombo);
         setAnsweredCount((c) => c + 1);
         if (isCorrect) setCorrectCount((c) => c + 1);
-        setRunCoins((c) => c + gainCoins);
-        setRunXp((x) => x + gainXp);
 
         commitProfile((prev) =>
           applyArenaAnswerProgress(prev, { isCorrect, currentCombo: nextCombo, speedCrit })
@@ -951,7 +975,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             );
             setBossHp((hp) => Math.max(0, hp - dmg));
           } else {
-            playWrongBuzz();
+            playPlayerDamageSound();
             setFloatingCallout('บอสสวนกลับ! เสียหัวใจ 1 ดวง — อ่านเฉลยด้านล่างได้เลย');
             setHearts((h) => Math.max(0, h - 1));
           }
@@ -967,11 +991,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         } else if (phase === 'SPEED_BLITZ') {
           if (isCorrect) {
             playCorrectChime(nextCombo);
+            if (nextCombo >= 3) playStreakSound(nextCombo);
             if (nextCombo > 0 && nextCombo % 3 === 0) {
               setBlitzTimeLeft((t) => t + 5);
               setFloatingCallout(`COMBO x${nextCombo}! โบนัสเวลา +5 วินาที`);
             } else {
-              setFloatingCallout(`ถูก! +${gainCoins} เหรียญ`);
+              setFloatingCallout('ถูก! เก่งมาก (โหมดฝึกซ้อม)');
             }
           } else {
             playWrongBuzz();
@@ -1064,12 +1089,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [phase, revealed, handleSelectChoice, handleNextBossQuestion]);
 
+  // โหมดฝึกในเครื่อง: ไอเทมช่วยใช้ฟรี ไม่หักไอเทมจริงบนเซิร์ฟเวอร์
   const handleUsePowerUp = async (key: PowerUpKey) => {
     if (!currentQuestion || revealed) return;
-    if ((profile.powerUps[key] ?? 0) <= 0) {
-      showToast('ไอเท็มหมดแล้ว ซื้อเติมได้ในร้านค้าคู่หูด้วยเหรียญครับ');
-      return;
-    }
 
     if (key === 'fiftyFifty') {
       if (eliminatedIndices.length > 0) return;
@@ -1085,12 +1107,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           eliminated = wrongs.slice(0, 2);
         }
         setEliminatedIndices(eliminated);
-        commitProfile((prev) => ({
-          ...prev,
-          powerUps: { ...prev.powerUps, fiftyFifty: Math.max(0, prev.powerUps.fiftyFifty - 1) },
-        }));
         playPowerUpSound();
-        setFloatingCallout('ใช้ 50:50 สำเร็จ! ตัดตัวเลือกที่ผิดออก 2 ข้อแล้ว');
+        setFloatingCallout('ใช้ 50:50 สำเร็จ! (โหมดฝึกใช้ฟรี ไม่หักไอเทมจริง)');
       } catch {
         showToast('ไม่สามารถใช้ 50:50 กับข้อนี้ได้');
       }
@@ -1104,18 +1122,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           return;
         }
         setHearts((h) => Math.min(MAX_HEARTS, h + 1));
-        setFloatingCallout('ฟื้นพลังหัวใจ +1 ดวง!');
+        setFloatingCallout('ฟื้นพลังหัวใจ +1 ดวง! (โหมดฝึกใช้ฟรี)');
       } else if (phase === 'SPEED_BLITZ') {
         setBlitzTimeLeft((t) => t + 15);
-        setFloatingCallout('เพิ่มเวลา +15 วินาที!');
+        setFloatingCallout('เพิ่มเวลา +15 วินาที! (โหมดฝึกใช้ฟรี)');
       }
-      commitProfile((prev) => ({
-        ...prev,
-        powerUps: {
-          ...prev.powerUps,
-          heartTimeBoost: Math.max(0, prev.powerUps.heartTimeBoost - 1),
-        },
-      }));
       playPowerUpSound();
       return;
     }
@@ -1123,101 +1134,60 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     if (key === 'hintRadar') {
       if (hintRevealed) return;
       setHintRevealed(true);
-      commitProfile((prev) => ({
-        ...prev,
-        powerUps: { ...prev.powerUps, hintRadar: Math.max(0, prev.powerUps.hintRadar - 1) },
-      }));
       playPowerUpSound();
-      setFloatingCallout('เปิดเรดาร์คำใบ้เรียบร้อย!');
+      setFloatingCallout('เปิดเรดาร์คำใบ้เรียบร้อย! (โหมดฝึกใช้ฟรี)');
     }
   };
 
-  const handleClaimQuest = (questId: string) => {
-    const target = profile.dailyQuests.find((q) => q.id === questId);
-    if (!target || target.claimed || target.progress < target.target) return;
-    playVictoryFanfare();
-    triggerConfetti();
-    const nextCoins = profile.coins + target.rewardCoins;
-    commitProfile((prev) => ({
-      ...prev,
-      coins: prev.coins + target.rewardCoins,
-      xp: prev.xp + target.rewardXp,
-      dailyQuests: prev.dailyQuests.map((q) => (q.id === questId ? { ...q, claimed: true } : q)),
-    }));
-    recordCoinTransaction({
-      direction: 'EARN',
-      sourceType: 'quest_claim',
-      sourceLabel: `รางวัลภารกิจ: ${target.titleTh}`,
-      deltaCoins: target.rewardCoins,
-      deltaXp: target.rewardXp,
-      balanceAfter: nextCoins,
-      detail: `ทำครบ ${target.target}/${target.target}`,
-      breakdown: [{ label: `สำเร็จภารกิจ ${target.titleTh}`, coins: target.rewardCoins }],
-    });
-    showToast(`รับกล่องรางวัล +${target.rewardCoins} เหรียญ และ +${target.rewardXp} XP แล้ว!`);
+  /** รับรางวัลภารกิจรายวันจากเซิร์ฟเวอร์เท่านั้น */
+  const handleClaimMission = (missionId: string, reward: number) => {
+    void (async () => {
+      const ok = await runEconomyAction(
+        `mission-${missionId}`,
+        async () => (await claimEconomyMission(userId, missionId)).state,
+        `รับรางวัลภารกิจ +${reward} เหรียญเรียบร้อยแล้ว!`
+      );
+      if (ok) {
+        playVictoryFanfare();
+        triggerConfetti();
+      }
+    })();
   };
 
-  const handleBuyOrEquipAccessory = (accId: PetAccessoryId, costCoins: number) => {
+  const handleBuyOrEquipAccessory = (accId: PetAccessoryId, _costCoins: number) => {
     const owned = profile.ownedAccessories.includes(accId);
-    if (owned) {
-      playCoinCollect();
-      commitProfile((prev) => ({
-        ...prev,
-        equippedAccessory: prev.equippedAccessory === accId ? null : accId,
-      }));
-      return;
-    }
-    if (profile.coins < costCoins) {
-      showToast(`เหรียญยังไม่พอ (ขาดอีก ${costCoins - profile.coins} เหรียญ) ลุยปราบบอสสะสมเพิ่มเลย!`);
-      return;
-    }
-    playVictoryFanfare();
-    triggerConfetti();
     const accMeta = PET_ACCESSORIES.find((a) => a.id === accId);
-    const nextCoins = profile.coins - costCoins;
-    commitProfile((prev) => ({
-      ...prev,
-      coins: prev.coins - costCoins,
-      ownedAccessories: [...prev.ownedAccessories, accId],
-      equippedAccessory: accId,
-      petMood: 'proud',
-    }));
-    recordCoinTransaction({
-      direction: 'SPEND',
-      sourceType: 'shop_accessory',
-      sourceLabel: `ซื้อเครื่องแต่งกาย: ${accMeta?.nameTh ?? accId}`,
-      deltaCoins: -costCoins,
-      deltaXp: 0,
-      balanceAfter: nextCoins,
-      detail: 'ปลดล็อกและสวมใส่ให้คู่หู',
-      breakdown: [{ label: `ราคา ${accMeta?.nameTh ?? accId}`, coins: -costCoins }],
+    if (owned) {
+      const unequip = profile.equippedAccessory === accId;
+      void runEconomyAction(
+        `accessory-${accId}`,
+        () => equipEconomyItem(userId, 'accessory', unequip ? null : accId),
+        unequip ? 'ถอดเครื่องแต่งกายให้คู่หูแล้ว' : 'สวมใส่ไอเท็มให้คู่หูเรียบร้อยแล้ว!'
+      ).then((ok) => {
+        if (ok) playCoinCollect();
+      });
+      return;
+    }
+    void runEconomyAction(
+      `accessory-${accId}`,
+      () => purchaseEconomyItem(userId, 'accessory', accId),
+      `ซื้อ “${accMeta?.nameTh ?? accId}” เรียบร้อยแล้ว! กดสวมใส่ให้คู่หูได้เลย`
+    ).then((ok) => {
+      if (ok) {
+        playVictoryFanfare();
+        triggerConfetti();
+      }
     });
-    showToast('ซื้อและสวมใส่ไอเท็มให้คู่หูเรียบร้อยแล้ว!');
   };
 
-  const handleBuyPowerUp = (key: PowerUpKey, costCoins: number, label: string) => {
-    if (profile.coins < costCoins) {
-      showToast(`เหรียญยังไม่พอสำหรับ ${label}`);
-      return;
-    }
-    playCoinCollect();
-    const nextCoins = profile.coins - costCoins;
-    commitProfile((prev) => ({
-      ...prev,
-      coins: prev.coins - costCoins,
-      powerUps: { ...prev.powerUps, [key]: (prev.powerUps[key] ?? 0) + 1 },
-    }));
-    recordCoinTransaction({
-      direction: 'SPEND',
-      sourceType: 'shop_powerup',
-      sourceLabel: `ซื้อตัวช่วย: ${label}`,
-      deltaCoins: -costCoins,
-      deltaXp: 0,
-      balanceAfter: nextCoins,
-      detail: 'เพิ่มตัวช่วยในกระเป๋า +1 ชิ้น',
-      breakdown: [{ label: `${label} ×1`, coins: -costCoins }],
+  const handleBuyPowerUp = (key: PowerUpKey, _costCoins: number, label: string) => {
+    void runEconomyAction(
+      `arenaPowerup-${key}`,
+      () => purchaseEconomyItem(userId, 'arenaPowerup', key),
+      `ซื้อ ${label} +1 ชิ้นเรียบร้อย! (โหมดฝึกใช้ฟรีไม่หักไอเทมจริง)`
+    ).then((ok) => {
+      if (ok) playCoinCollect();
     });
-    showToast(`ซื้อ ${label} +1 ชิ้นเรียบร้อย!`);
   };
 
   const handleSavePetName = () => {
@@ -1229,109 +1199,79 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   };
 
   const handlePetAction = (action: 'pet' | 'feed') => {
-    const res = feedOrPlayWithPet(profile, action);
-    if (!res.ok) {
-      showToast(res.reason || 'เหรียญยังไม่พอครับ');
+    if (action === 'pet') {
+      const res = feedOrPlayWithPet(profile, 'pet');
+      playPetHappy();
+      commitProfile(() => res.nextProfile);
+      showToast(`${profile.petName} ดีใจมาก! ความผูกพันเพิ่มเป็น ${res.nextProfile.petAffection}/100`);
       return;
     }
-    playPetHappy();
-    commitProfile(() => res.nextProfile);
-    if (action === 'feed') {
-      recordCoinTransaction({
-        direction: 'SPEND',
-        sourceType: 'pet_feed',
-        sourceLabel: `ให้ขนมปลาคู่หู (${profile.petName})`,
-        deltaCoins: -25,
-        deltaXp: 15,
-        balanceAfter: res.nextProfile.coins,
-        detail: 'รับบัฟ +25% XP รอบถัดไป + ความผูกพัน +30',
-        breakdown: [{ label: 'ค่าขนมปลาคู่หู', coins: -25 }],
-      });
-    }
-    void logUserActivityEvent({
-      category: 'GAME',
-      eventType: action === 'feed' ? 'PET_FEED' : 'PET_PLAY',
-      moduleKey: 'game_arena',
-      screenLabel: 'ดูแลคู่หูสัตว์เลี้ยง',
-      activityState: 'IN_GAME',
-      title: action === 'feed' ? `ให้ขนมปลา ${profile.petName}` : `ลูบหัวเล่นกับ ${profile.petName}`,
-      detail: `ความผูกพัน ${res.nextProfile.petAffection}/100 · คงเหลือ ${res.nextProfile.coins} เหรียญ`,
-    });
-    if (action === 'feed') {
-      showToast(`ให้ขนมปลา ${profile.petName} แล้ว! รับบัฟ +25% XP รอบถัดไป +15 XP`);
-    } else {
-      showToast(`${profile.petName} ดีใจมาก! ความผูกพันเพิ่มเป็น ${res.nextProfile.petAffection}/100`);
-    }
+    // ให้ขนม: หักเหรียญ/ให้ XP บนเซิร์ฟเวอร์เท่านั้น ความผูกพันเป็นค่าตกแต่งในเครื่อง
+    void (async () => {
+      const ok = await runEconomyAction(
+        'pet-treat',
+        async () => (await treatEconomyPet(userId)).state,
+        `ให้ขนมปลา ${profile.petName} แล้ว! เซิร์ฟเวอร์อัปเดตยอดให้เรียบร้อย`
+      );
+      if (ok) {
+        playPetHappy();
+        commitProfile((prev) => ({
+          ...prev,
+          petAffection: Math.min(100, prev.petAffection + 30),
+          petMood: 'excited',
+        }));
+        void logUserActivityEvent({
+          category: 'GAME',
+          eventType: 'PET_FEED',
+          moduleKey: 'game_arena',
+          screenLabel: 'ดูแลคู่หูสัตว์เลี้ยง',
+          activityState: 'IN_GAME',
+          title: `ให้ขนมปลา ${profile.petName}`,
+          detail: 'ทำรายการผ่านเซิร์ฟเวอร์',
+        });
+      }
+    })();
   };
 
   const handleOpenTreasureChest = () => {
-    const res = openArenaTreasureChest(profile);
-    if (!res.ok || !res.reward) {
-      showToast(res.reason || 'ไม่สามารถเปิดหีบสมบัติได้ในขณะนี้');
+    if (economyOffline) {
+      showToast(ECONOMY_OFFLINE_MESSAGE);
       return;
     }
-    playChestOpen();
-    if (res.reward.rarity !== 'common') {
-      triggerConfetti();
-    }
-    commitProfile(() => res.nextProfile);
-    setLastChestReward(res.reward);
-    showToast(res.reward.titleTh);
-
-    const paidCost = res.costPaid ?? 0;
-    if (!res.usedFreeDaily && paidCost > 0) {
-      recordCoinTransaction({
-        direction: 'SPEND',
-        sourceType: 'treasure_chest',
-        sourceLabel: `เปิดหีบสมบัติเพิ่ม (ครั้งที่ ${res.nextProfile.dailyChestOpensToday}/${MAX_DAILY_CHEST_OPENS} วันนี้)`,
-        deltaCoins: -paidCost,
-        deltaXp: 0,
-        balanceAfter: profile.coins - paidCost,
-        detail: 'ใช้เหรียญเปิดหีบเพิ่มเติมในโควตาประจำวัน',
-        breakdown: [{ label: 'ค่าเปิดหีบสมบัติเพิ่ม', coins: -paidCost }],
-      });
-    }
-    if (res.reward.coinsAwarded > 0 || res.reward.xpAwarded > 0) {
-      recordCoinTransaction({
-        direction: 'EARN',
-        sourceType: 'treasure_chest',
-        sourceLabel: `รางวัลหีบสมบัติ: ${res.reward.titleTh}`,
-        deltaCoins: res.reward.coinsAwarded,
-        deltaXp: res.reward.xpAwarded,
-        balanceAfter: res.nextProfile.coins,
-        detail: `${res.usedFreeDaily ? 'หีบฟรีประจำวัน' : 'หีบเปิดเพิ่ม'} · ${res.reward.detailTh}`,
-        breakdown:
-          res.reward.coinsAwarded > 0
-            ? [{ label: res.reward.titleTh, coins: res.reward.coinsAwarded }]
-            : [],
-      });
-    }
-
-    void logUserActivityEvent({
-      category: 'GAME',
-      eventType: 'TREASURE_CHEST_OPEN',
-      moduleKey: 'game_arena',
-      screenLabel: 'เปิดหีบสมบัติประจำวัน',
-      activityState: 'IN_GAME',
-      title: `เปิดหีบสมบัติได้: ${res.reward.titleTh}`,
-      detail: `${res.usedFreeDaily ? 'ฟรีประจำวัน' : `จ่าย ${paidCost} เหรียญ`} · ครั้งที่ ${res.nextProfile.dailyChestOpensToday}/${MAX_DAILY_CHEST_OPENS} · คงเหลือ ${res.nextProfile.coins} เหรียญ`,
-    });
+    void (async () => {
+      setEconomyBusy('chest');
+      try {
+        const { state, reward } = await openEconomyChest(userId);
+        setEconomy(state);
+        setEconomyOffline(false);
+        const synced = loadArenaProfile(userId);
+        setProfile(synced);
+        onProfileChange?.(synced);
+        playChestOpen();
+        if (reward.rarity !== 'common') triggerConfetti();
+        setLastChestReward(reward);
+        showToast(reward.titleTh);
+        void logUserActivityEvent({
+          category: 'GAME',
+          eventType: 'TREASURE_CHEST_OPEN',
+          moduleKey: 'game_arena',
+          screenLabel: 'เปิดหีบสมบัติประจำวัน',
+          activityState: 'IN_GAME',
+          title: `เปิดหีบสมบัติได้: ${reward.titleTh}`,
+          detail: `${reward.usedFreeDaily ? 'ฟรีประจำวัน' : `จ่าย ${reward.costPaid} เหรียญ`} · คงเหลือ ${state.wallet.coins} เหรียญ`,
+        });
+      } catch (err) {
+        if (isEconomyOfflineError(err)) setEconomyOffline(true);
+        showToast(err instanceof Error ? err.message : 'เปิดหีบสมบัติไม่สำเร็จ กรุณาลองอีกครั้ง');
+      } finally {
+        setEconomyBusy(null);
+      }
+    })();
   };
 
-  const handleConsumePowerUpForTower = useCallback(
-    (key: PowerUpKey): boolean => {
-      if ((profile.powerUps[key] ?? 0) <= 0) {
-        showToast('ไอเท็มหมดแล้ว ซื้อเติมได้ในร้านค้าคู่หูครับ');
-        return false;
-      }
-      commitProfile((prev) => ({
-        ...prev,
-        powerUps: { ...prev.powerUps, [key]: Math.max(0, (prev.powerUps[key] ?? 0) - 1) },
-      }));
-      return true;
-    },
-    [commitProfile, profile.powerUps, showToast]
-  );
+  // หอคอยเป็นโหมดฝึก: ไอเทมใช้ฟรี ไม่หักไอเทมจริงบนเซิร์ฟเวอร์
+  const handleConsumePowerUpForTower = useCallback((_key: PowerUpKey): boolean => true, []);
+
 
   const handleTowerAnswerProgress = useCallback(
     (params: { isCorrect: boolean; currentCombo: number; speedCrit: boolean }) => {
@@ -1345,42 +1285,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (summary.cashedOut || summary.floorsCleared >= 5) {
         triggerConfetti();
       }
-      const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = summary.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [
-        {
-          label: `รางวัลหอคอย (ถึงชั้น ${summary.floorsCleared}${summary.cashedOut ? ' · ถอนปลอดภัย' : ''})`,
-          coins: summary.coinsEarned,
-        },
-      ];
-      if (evoCoinBonus > 0) {
-        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
-      }
-
+      // โหมดฝึกในเครื่อง: ไม่ให้เหรียญ/XP (summary.coinsEarned/xpEarned เป็นค่าแสดงผลเก่า)
+      const coinBreakdown: CoinBreakdownItem[] = [];
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'tower_finish',
-          bonusCoins: summary.coinsEarned,
-          bonusXp: summary.xpEarned,
+          bonusCoins: 0,
+          bonusXp: 0,
           towerFloor: summary.floorsCleared,
           maxComboInRun: summary.maxCombo,
         });
         updatedProfileSnap = next;
         return next;
       });
-      const finalBalance = (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
-      appendLocalCoinLedger(userId, {
-        sourceType: 'tower_climb',
-        sourceLabel: `หอคอยนักปราชญ์ (${summary.subjectFilter})`,
-        deltaCoins: totalCoins,
-        deltaXp: summary.xpEarned,
-        balanceAfter: finalBalance,
-        detail: `พิชิตชั้นที่ ${summary.floorsCleared} · คอมโบสูงสุด x${summary.maxCombo}`,
-        breakdown: coinBreakdown,
-      });
-      setLedgerRefreshKey((k) => k + 1);
+      const finalBalance = profileRef.current.coins;
 
       const activeSec = Math.max(5, Math.round((Date.now() - sideGameStartMsRef.current) / 1000));
       const accuracy =
@@ -1396,8 +1315,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         maxCombo: summary.maxCombo,
         floorsCleared: summary.floorsCleared,
         activeSec,
-        coinsEarned: totalCoins,
-        xpEarned: summary.xpEarned,
+        coinsEarned: 0,
+        xpEarned: 0,
         coinBreakdown,
         balanceAfter: finalBalance,
         meta: { cashedOut: summary.cashedOut },
@@ -1420,22 +1339,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (res.pairsMatched >= 6) {
         triggerConfetti();
       }
-      const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [
-        { label: `จับคู่สำเร็จ ${res.pairsMatched} คู่ (${res.wavesCleared} เวฟ)`, coins: res.coinsEarned },
-      ];
-      if (evoCoinBonus > 0) {
-        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
-      }
-
+      // โหมดฝึกในเครื่อง: ไม่ให้เหรียญ/XP
+      const coinBreakdown: CoinBreakdownItem[] = [];
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'match_finish',
-          bonusCoins: res.coinsEarned,
-          bonusXp: res.xpEarned,
+          bonusCoins: 0,
+          bonusXp: 0,
           matchScore: res.score,
           correctDelta: res.pairsMatched,
           maxComboInRun: res.maxCombo,
@@ -1443,17 +1354,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         updatedProfileSnap = next;
         return next;
       });
-      const finalBalance = (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
-      appendLocalCoinLedger(userId, {
-        sourceType: 'match_blitz',
-        sourceLabel: `จับคู่สายฟ้า: ${res.deckTitleTh}`,
-        deltaCoins: totalCoins,
-        deltaXp: res.xpEarned,
-        balanceAfter: finalBalance,
-        detail: `${res.score} แต้ม · ${res.pairsMatched} คู่ · คอมโบสูงสุด x${res.maxCombo}`,
-        breakdown: coinBreakdown,
-      });
-      setLedgerRefreshKey((k) => k + 1);
+      const finalBalance = profileRef.current.coins;
 
       const activeSec = Math.max(5, Math.round((Date.now() - sideGameStartMsRef.current) / 1000));
       void logUserGameRun({
@@ -1466,8 +1367,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         accuracy: res.pairsMatched > 0 ? 100 : 0,
         maxCombo: res.maxCombo,
         activeSec,
-        coinsEarned: totalCoins,
-        xpEarned: res.xpEarned,
+        coinsEarned: 0,
+        xpEarned: 0,
         coinBreakdown,
         balanceAfter: finalBalance,
         meta: { wavesCleared: res.wavesCleared },
@@ -1490,20 +1391,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       if (res.defusedCount >= 8) {
         triggerConfetti();
       }
-      const prevEvo = getPetEvolution(profileRef.current.xp);
-      const evoCoinBonus = prevEvo.stage === 3 ? 12 : prevEvo.stage === 2 ? 5 : 0;
-      const totalCoins = res.coinsEarned + evoCoinBonus;
-      const coinBreakdown: CoinBreakdownItem[] = [...res.coinBreakdown];
-      if (evoCoinBonus > 0) {
-        coinBreakdown.push({ label: `โบนัสคู่หู (${prevEvo.titleTh})`, coins: evoCoinBonus });
-      }
-
+      // โหมดฝึกในเครื่อง: ไม่ให้เหรียญ/XP
+      const coinBreakdown: CoinBreakdownItem[] = [];
       let updatedProfileSnap: GameArenaProfile | null = null;
       commitProfile((prev) => {
         const next = applyArenaRunCompletion(prev, {
           kind: 'bomb_finish',
-          bonusCoins: res.coinsEarned,
-          bonusXp: res.xpEarned,
+          bonusCoins: 0,
+          bonusXp: 0,
           bombScore: res.defusedCount,
           correctDelta: res.defusedCount,
           maxComboInRun: res.maxCombo,
@@ -1511,19 +1406,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         updatedProfileSnap = next;
         return next;
       });
-      const finalBalance = (updatedProfileSnap as GameArenaProfile | null)?.coins ?? profileRef.current.coins + totalCoins;
+      const finalBalance = profileRef.current.coins;
       const bombAccuracy =
         res.totalAttempted > 0 ? Math.round((res.defusedCount / res.totalAttempted) * 100) : 0;
-      appendLocalCoinLedger(userId, {
-        sourceType: 'bomb_defusal',
-        sourceLabel: `กู้ระเบิดถูก-ผิด: ${res.deckTitleTh}`,
-        deltaCoins: totalCoins,
-        deltaXp: res.xpEarned,
-        balanceAfter: finalBalance,
-        detail: `กู้สำเร็จ ${res.defusedCount}/${res.totalAttempted} ลูก · แม่นยำ ${bombAccuracy}% · ผ่าน ${res.wavesCleared} เวฟ`,
-        breakdown: coinBreakdown,
-      });
-      setLedgerRefreshKey((k) => k + 1);
 
       void logUserGameRun({
         gameMode: 'bomb_defusal',
@@ -1535,8 +1420,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         accuracy: bombAccuracy,
         maxCombo: res.maxCombo,
         activeSec: res.activeSec,
-        coinsEarned: totalCoins,
-        xpEarned: res.xpEarned,
+        coinsEarned: 0,
+        xpEarned: 0,
         coinBreakdown,
         balanceAfter: finalBalance,
         meta: { wavesCleared: res.wavesCleared },
@@ -1574,7 +1459,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           currentGrade={currentGrade}
           subjectFilter={towerSubject}
           bestTowerFloor={profile.bestTowerFloor}
-          powerUps={profile.powerUps}
+          powerUps={{
+            fiftyFifty: Math.max(1, profile.powerUps.fiftyFifty),
+            heartTimeBoost: Math.max(1, profile.powerUps.heartTimeBoost),
+            hintRadar: Math.max(1, profile.powerUps.hintRadar),
+          }}
           onConsumePowerUp={handleConsumePowerUpForTower}
           onAnswerProgress={handleTowerAnswerProgress}
           onFinish={handleTowerFinish}
@@ -1672,7 +1561,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 font-bold text-amber-300">
-                <Coins className="h-3.5 w-3.5" />+{runCoins}
+                โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP
               </span>
               {combo >= 2 && (
                 <>
@@ -1683,14 +1572,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   </span>
                 </>
               )}
-              <button
-                type="button"
-                onClick={toggleSound}
-                aria-label={soundOn ? 'ปิดเสียงเอฟเฟกต์' : 'เปิดเสียงเอฟเฟกต์'}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
-              >
-                {soundOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-              </button>
+              <GameSoundToggle dark showVolume={false} />
             </div>
           </div>
 
@@ -1798,34 +1680,39 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
         {/* Game-Show Power-Up Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <div className="text-xs font-medium text-slate-600">{petReactionLine}</div>
+          <div className="text-xs font-medium text-slate-600">
+            {petReactionLine}
+            <span className="mt-0.5 block text-[11px] font-semibold text-sky-700">
+              โหมดฝึกใช้ฟรีไม่หักไอเทมจริง
+            </span>
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              disabled={Boolean(revealed) || eliminatedIndices.length > 0 || profile.powerUps.fiftyFifty <= 0}
+              disabled={Boolean(revealed) || eliminatedIndices.length > 0}
               onClick={() => handleUsePowerUp('fiftyFifty')}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-sky-800 transition-colors hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
             >
               <Divide className="h-3.5 w-3.5" />
-              50:50 ({profile.powerUps.fiftyFifty})
+              50:50 (ฝึกฟรี)
             </button>
             <button
               type="button"
-              disabled={Boolean(revealed) || profile.powerUps.heartTimeBoost <= 0}
+              disabled={Boolean(revealed)}
               onClick={() => handleUsePowerUp('heartTimeBoost')}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-800 transition-colors hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
             >
               {isBoss ? <Heart className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
-              {isBoss ? 'หัวใจ +1' : 'เวลา +15 วิ'} ({profile.powerUps.heartTimeBoost})
+              {isBoss ? 'หัวใจ +1' : 'เวลา +15 วิ'} (ฝึกฟรี)
             </button>
             <button
               type="button"
-              disabled={Boolean(revealed) || hintRevealed || profile.powerUps.hintRadar <= 0}
+              disabled={Boolean(revealed) || hintRevealed}
               onClick={() => handleUsePowerUp('hintRadar')}
               className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap shrink-0"
             >
               <Lightbulb className="h-3.5 w-3.5" />
-              คำใบ้ฟรี ({profile.powerUps.hintRadar})
+              คำใบ้ (ฝึกฟรี)
             </button>
           </div>
         </div>
@@ -1939,7 +1826,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                     className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap shrink-0"
                   >
                     {bossHp <= 0
-                      ? 'รับรางวัลพิชิตบอส'
+                      ? 'สรุปผลพิชิตบอส'
                       : hearts <= 0
                       ? 'สรุปผลการต่อสู้'
                       : qIndex + 1 >= questions.length
@@ -2032,8 +1919,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             </div>
             <div>
               <div className="text-xs text-slate-500">รางวัลรอบนี้</div>
-              <div className="mt-1 font-mono text-sm font-bold text-amber-700 tabular-nums">
-                +{summaryData.earnedCoins} เหรียญ · +{summaryData.earnedXp} XP
+              <div className="mt-1 text-sm font-bold text-amber-700">
+                โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500">
+                เหรียญ/XP รับจากแมตช์เซิร์ฟเวอร์ ภารกิจรายวัน และหีบสมบัติ
               </div>
             </div>
           </div>
@@ -2042,7 +1932,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4 text-left">
               <div className="flex items-center justify-between text-xs font-bold text-amber-900">
                 <span>ใบเสร็จเหรียญรอบนี้ (บันทึกเข้าบัญชีเหรียญแล้ว)</span>
-                <span className="font-mono tabular-nums">รวม +{summaryData.earnedCoins} เหรียญ</span>
+                <span className="font-mono tabular-nums">โหมดฝึกซ้อม</span>
               </div>
               <div className="mt-2 space-y-1 text-xs text-slate-700">
                 {summaryData.coinBreakdown.map((item, idx) => (
@@ -2081,7 +1971,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-5 py-2.5 text-sm font-semibold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap shrink-0"
             >
               <Coins className="h-4 w-4" />
-              ดูบัญชีเหรียญละเอียด
+              ดูประวัติเกม
             </button>
             <button
               type="button"
@@ -2107,6 +1997,17 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           className="fixed bottom-5 right-5 z-50 rounded-xl border border-slate-800 bg-slate-900 px-4 py-3 text-xs font-semibold text-amber-200 shadow-lg"
         >
           {toastMessage}
+        </div>
+      )}
+
+      {economyOffline && (
+        <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-medium text-amber-800">
+          {ECONOMY_OFFLINE_MESSAGE}
+        </div>
+      )}
+      {economyNotice && !economyOffline && (
+        <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-700">
+          {economyNotice}
         </div>
       )}
 
@@ -2201,17 +2102,13 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  disabled={economyOffline || economyBusy !== null}
                   onClick={() => handlePetAction('feed')}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap"
+                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Fish className="h-3.5 w-3.5 text-amber-700" />
-                  ให้ขนมปลา (25 เหรียญ · +25% XP)
+                  ให้ขนมปลา ({catalogPrice(economy, ['petTreat', 'treat', 'pet'], 'petTreat') ?? catalogPrice(economy, ['pet'], 'treat') ?? 25} เหรียญ · ผ่านเซิร์ฟเวอร์)
                 </button>
-                {profile.petXpBoostRuns > 0 && (
-                  <span className="text-xs font-semibold text-emerald-700 tabular-nums">
-                    บัฟ XP +25% เหลือ {profile.petXpBoostRuns} รอบ
-                  </span>
-                )}
               </div>
             </div>
           </div>
@@ -2220,11 +2117,17 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           <div className="flex flex-wrap items-center gap-4 border-t border-slate-100 pt-4 lg:border-t-0 lg:pt-0">
             <div className="grid grid-cols-2 gap-x-5 gap-y-2.5 text-left sm:grid-cols-4 sm:text-right">
               <div>
-                <div className="text-xs text-slate-500">เหรียญสะสม</div>
+                <div className="text-xs text-slate-500">เหรียญสะสม (เซิร์ฟเวอร์)</div>
                 <div className="mt-0.5 flex items-center gap-1 font-mono text-base font-bold text-amber-700 tabular-nums sm:justify-end">
                   <Coins className="h-4 w-4" />
-                  {profile.coins}
+                  {economy ? economy.wallet.coins : profile.coins}
                 </div>
+                {economy && (
+                  <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                    เหรียญวันนี้ {economy.caps.coinsEarnedToday}/{economy.caps.coinDailyCap} · XP{' '}
+                    {economy.caps.xpEarnedToday}/{economy.caps.xpDailyCap}
+                  </div>
+                )}
               </div>
               <div>
                 <div className="text-xs text-slate-500">หอคอยสูงสุด</div>
@@ -2248,12 +2151,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
 
             <button
               type="button"
-              onClick={toggleSound}
+              onClick={() => void refreshEconomy()}
+              aria-label="รีเฟรชยอดจากเซิร์ฟเวอร์"
               className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap shrink-0"
             >
-              {soundOn ? <Volume2 className="h-4 w-4 text-sky-600" /> : <VolumeX className="h-4 w-4 text-slate-400" />}
-              {soundOn ? 'เปิดเสียงเกม' : 'ปิดเสียงเกม'}
+              <RefreshCw className="h-4 w-4" />
+              รีเฟรชยอด
             </button>
+            <GameSoundToggle />
           </div>
         </div>
       </div>
@@ -2278,7 +2183,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             },
             { key: 'pet_shop', label: 'ร้านค้าคู่หู', icon: ShoppingBag },
             { key: 'game_shop', label: 'ร้านค้า & ภารกิจรายวัน', icon: Gift },
-            { key: 'history', label: 'ประวัติ & บัญชีเหรียญ', icon: History },
+            { key: 'history', label: 'ประวัติเกม', icon: History },
           ] as const
         ).map((tab) => {
           const Icon = tab.icon;
@@ -2348,7 +2253,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                     <span aria-hidden="true">·</span>
                     <span>{boss.questionCount} ข้อ</span>
                     <span aria-hidden="true">·</span>
-                    <span className="font-semibold text-amber-700">+{boss.rewardCoins} เหรียญ</span>
+                    <span className="font-semibold text-amber-700">โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP</span>
                     {defeats > 0 && (
                       <>
                         <span aria-hidden="true">·</span>
@@ -2395,8 +2300,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 หอคอยนักปราชญ์ (Endless Survival Tower)
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
-                ไต่ชั้นหอคอยไปเรื่อยๆ ด้วยหัวใจ 3 ดวง ทุกชั้นที่ 5 คือด่านมินิบอสรับเหรียญ 2 เท่า!
-                เมื่อผ่านด่านมินิบอส เลือกได้ว่าจะ “รับสมบัติลงหอปลอดภัย” หรือ “เสี่ยงลุยชั้นถัดไป” เพื่อคูณรางวัลเพิ่ม!
+                ไต่ชั้นหอคอยไปเรื่อยๆ ด้วยหัวใจ 3 ดวง ทุกชั้นที่ 5 คือด่านมินิบอส!
+                โหมดฝึกซ้อม ไม่ได้เหรียญ/XP และไอเทมช่วยใช้ฟรีไม่หักไอเทมจริง
               </p>
             </div>
           </div>
@@ -2469,7 +2374,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             </h2>
             <p className="mt-1.5 text-sm text-slate-600">
               แตะจับคู่การ์ดโจทย์กับคำตอบให้ไวที่สุด เคลียร์ครบ 6 คู่รับเวลาเพิ่มทันที +8 วินาที
-              พร้อมสะสมคอมโบ เหรียญ และ XP! สถิติสูงสุดตอนนี้:{' '}
+              พร้อมสะสมคอมโบและสถิติ (โหมดฝึกซ้อม ไม่ได้เหรียญ/XP) สถิติสูงสุดตอนนี้:{' '}
               <span className="font-mono font-bold text-indigo-700 tabular-nums">
                 {profile.bestMatchScore} คะแนน
               </span>
@@ -2534,7 +2439,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             </h2>
             <p className="mt-1.5 text-sm text-slate-600">
               แข่งกับเวลา 60 วินาที ตอบถูกติดกันครบทุก 3 ข้อ (Combo x3, x6, x9) รับโบนัสเวลาเพิ่มทันที +5 วินาที
-              พร้อมเหรียญและ XP คูณเพิ่ม! สถิติสูงสุดของคุณตอนนี้คือ{' '}
+              โหมดฝึกซ้อม ไม่ได้เหรียญ/XP สถิติสูงสุดของคุณตอนนี้คือ{' '}
               <span className="font-mono font-bold text-slate-900 tabular-nums">
                 {profile.bestBlitzScore} ข้อ
               </span>
@@ -2640,7 +2545,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 <h3 className="text-base font-bold text-slate-900">🤖 ดวลบอส AI</h3>
                 <p className="mt-1 text-sm text-slate-600">
                   ไม่มีเพื่อนออนไลน์ก็ดวลได้ เลือกระดับบอส ง่ายถึงผู้เชี่ยวชาญ
-                  ชนะรับเหรียญรางวัลตามระดับความยาก
+                  แมตช์บนเซิร์ฟเวอร์ รางวัลเหรียญ/XP เซิร์ฟเวอร์เป็นผู้ให้ตามกติกาและเพดานรายวัน
                 </p>
               </div>
               <button
@@ -2669,8 +2574,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             <div className="flex-1">
               <h3 className="text-lg font-bold text-slate-900">ร้านค้า & ภารกิจรายวัน</h3>
               <p className="mt-1 text-sm text-slate-600">
-                ใช้เหรียญจากเกมแลกสกินตัวละคร กรอบรูป และไอเทมช่วย 50:50 / +10 วินาที
-                ทำภารกิจรายวันรับเหรียญเพิ่มทุกวัน
+                ใช้เหรียญบนเซิร์ฟเวอร์แลกสกินตัวละคร กรอบรูป และไอเทมช่วย 50:50 / +10 วินาที
+                ทำภารกิจรายวันรับเหรียญเพิ่มทุกวัน (โหมดฝึกในเครื่องไม่ได้เหรียญ/XP)
               </p>
             </div>
             <button
@@ -2707,20 +2612,22 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 </div>
                 <div>
                   <div className="text-xs font-semibold text-amber-300 tabular-nums">
-                    หีบสมบัติประจำวัน · โควตาวันนี้ {chestQuota.usedToday}/{chestQuota.maxPerDay} ครั้ง (เปิดสะสม {profile.chestsOpened} ครั้ง)
+                    หีบสมบัติประจำวัน (เซิร์ฟเวอร์) · โควตาวันนี้ {chestQuota.usedToday}/{chestQuota.maxPerDay} ครั้ง
                   </div>
                   <h2 className="mt-0.5 text-lg font-bold sm:text-xl">
-                    ลุ้นชุดตัวช่วย บัฟ XP และของแต่งตัวคู่หูหายาก!
+                    ลุ้นรางวัลจากเซิร์ฟเวอร์ ทั้งเหรียญ XP ไอเทม และของแต่งตัวคู่หู!
                   </h2>
                   <p className="mt-1 text-xs text-slate-300">
-                    เปิดฟรีวันละ 1 ครั้ง + ใช้ {CHEST_SPIN_COST} เหรียญเปิดเพิ่มได้สูงสุด 2 ครั้ง/วัน (จำกัดรวม {MAX_DAILY_CHEST_OPENS} ครั้ง/วัน เพื่อความสมดุล)
+                    {freeDailyChestReady
+                      ? 'วันนี้มีหีบฟรีรออยู่ เปิดได้เลย'
+                      : `เปิดเพิ่มครั้งถัดไปใช้ ${chestQuota.nextCost} เหรียญ`} · จำกัดรวม {chestQuota.maxPerDay} ครั้ง/วัน เซิร์ฟเวอร์เป็นผู้สุ่มและให้รางวัล
                   </p>
                 </div>
               </div>
 
               <button
                 type="button"
-                disabled={chestQuota.remainingToday <= 0}
+                disabled={economyOffline || economyBusy !== null || chestQuota.remainingToday <= 0}
                 onClick={handleOpenTreasureChest}
                 className={`inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-300 ${
                   freeDailyChestReady
@@ -2733,7 +2640,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   ? `ครบโควตาวันนี้แล้ว (${chestQuota.usedToday}/${chestQuota.maxPerDay})`
                   : freeDailyChestReady
                   ? 'เปิดหีบฟรีประจำวัน!'
-                  : `เปิดหีบเพิ่ม (${CHEST_SPIN_COST} เหรียญ · เหลือ ${chestQuota.remainingToday} ครั้ง)`}
+                  : `เปิดหีบเพิ่ม (${chestQuota.nextCost} เหรียญ · เหลือ ${chestQuota.remainingToday} ครั้ง)`}
               </button>
             </div>
 
@@ -2751,7 +2658,11 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                       : 'รางวัลพิเศษ'}
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-slate-200">{lastChestReward.detailTh}</p>
+                <p className="mt-1 text-xs text-slate-200">
+                  {lastChestReward.detailTh}
+                  {lastChestReward.coinsAwarded > 0 ? ` · +${lastChestReward.coinsAwarded} เหรียญ` : ''}
+                  {lastChestReward.xpAwarded > 0 ? ` · +${lastChestReward.xpAwarded} XP` : ''}
+                </p>
               </div>
             )}
           </div>
@@ -2760,57 +2671,68 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6">
               <div className="flex items-center justify-between">
                 <div>
-                  <h2 className="text-base font-bold text-slate-900">ภารกิจประจำวัน (Daily Quests)</h2>
+                  <h2 className="text-base font-bold text-slate-900">ภารกิจประจำวัน (เซิร์ฟเวอร์)</h2>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    รีเซ็ตใหม่ทุกวัน ทำครบแล้วกดเปิดกล่องสมบัติรับเหรียญและ XP
+                    ความคืบหน้าจากแมตช์บนเซิร์ฟเวอร์ รีเซ็ตทุกวันเวลาไทย ทำครบแล้วกดรับรางวัล
+                    {economy
+                      ? ` · เหรียญวันนี้ ${economy.caps.coinsEarnedToday}/${economy.caps.coinDailyCap} · XP ${economy.caps.xpEarnedToday}/${economy.caps.xpDailyCap}`
+                      : ''}
                   </p>
                 </div>
                 <Gift className="h-5 w-5 text-amber-600" />
               </div>
 
               <div className="mt-4 space-y-3">
-                {profile.dailyQuests.map((q) => {
-                  const done = q.progress >= q.target;
-                  const pct = Math.min(100, Math.round((q.progress / q.target) * 100));
-                  return (
-                    <div
-                      key={q.id}
-                      className="rounded-xl border border-slate-200 bg-slate-50/60 p-4"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-slate-900">{q.titleTh}</div>
-                          <div className="mt-1 text-xs text-slate-500 tabular-nums">
-                            ความคืบหน้า {q.progress}/{q.target} · รางวัล +{q.rewardCoins} เหรียญ / +
-                            {q.rewardXp} XP
+                {economy && economy.missions.length > 0 ? (
+                  economy.missions.map((m) => {
+                    const progress = Math.min(m.progress, m.target);
+                    const pct = Math.min(100, Math.round((progress / m.target) * 100));
+                    return (
+                      <div key={m.id} className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-slate-900">{m.label}</div>
+                            <div className="mt-1 text-xs text-slate-500 tabular-nums">
+                              ความคืบหน้า {progress}/{m.target} · รางวัล +{m.reward} เหรียญ
+                            </div>
                           </div>
+                          <button
+                            type="button"
+                            disabled={economyOffline || economyBusy !== null || !m.claimable}
+                            onClick={() => handleClaimMission(m.id, m.reward)}
+                            className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
+                              m.claimed
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : m.claimable
+                                ? 'bg-amber-500 text-white hover:bg-amber-600'
+                                : 'bg-slate-200 text-slate-500'
+                            }`}
+                          >
+                            {m.claimed ? 'รับแล้ว' : m.claimable ? 'รับรางวัล' : 'กำลังทำ'}
+                          </button>
                         </div>
-                        <button
-                          type="button"
-                          disabled={!done || q.claimed}
-                          onClick={() => handleClaimQuest(q.id)}
-                          className={`min-h-[38px] rounded-lg px-3.5 py-1.5 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                            q.claimed
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : done
-                              ? 'bg-amber-500 text-white hover:bg-amber-600'
-                              : 'bg-slate-200 text-slate-500'
-                          }`}
-                        >
-                          {q.claimed ? 'รับแล้ว' : done ? 'เปิดกล่องรางวัล' : 'กำลังทำ'}
-                        </button>
+                        <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                          <div
+                            className={`h-full rounded-full transition-all duration-300 ${
+                              progress >= m.target ? 'bg-emerald-500' : 'bg-sky-600'
+                            }`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
                       </div>
-                      <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-slate-200">
-                        <div
-                          className={`h-full rounded-full transition-all duration-300 ${
-                            done ? 'bg-emerald-500' : 'bg-sky-600'
-                          }`}
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })
+                ) : (
+                  <p className="rounded-xl border border-slate-200 bg-slate-50/60 p-4 text-xs text-slate-600">
+                    {economyOffline
+                      ? ECONOMY_OFFLINE_MESSAGE
+                      : 'กำลังโหลดภารกิจจากเซิร์ฟเวอร์… โหมดฝึกในเครื่องไม่นับความคืบหน้าภารกิจและไม่ได้เหรียญ/XP'}
+                  </p>
+                )}
+                <p className="text-[11px] text-slate-400">
+                  เป้าหมายฝึกซ้อมในเครื่อง (เชิงตกแต่ง ไม่มีรางวัล):{' '}
+                  {profile.dailyQuests.map((q) => `${q.titleTh} ${Math.min(q.progress, q.target)}/${q.target}`).join(' · ')}
+                </p>
               </div>
             </div>
 
@@ -2868,17 +2790,18 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                   ร้านไอเท็มตัวช่วยในเกม (Power-Ups)
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  ใช้เหรียญที่สะสมจากการตอบข้อสอบมาเติมตัวช่วยไว้ใช้ตอนสู้บอสหรือ Speed Blitz
+                  ซื้อเก็บสะสมผ่านเซิร์ฟเวอร์ · โหมดฝึกใช้ฟรีไม่หักไอเทมจริง
                 </p>
               </div>
               <div className="font-mono text-sm font-bold text-amber-700 tabular-nums">
-                เหรียญคงเหลือ: {profile.coins} เหรียญ
+                เหรียญคงเหลือ: {economy ? economy.wallet.coins : profile.coins} เหรียญ
               </div>
             </div>
 
             <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-3">
               {POWER_UP_SHOP.map((item) => {
                 const count = profile.powerUps[item.key] ?? 0;
+                const price = catalogPrice(economy, ['arenaPowerups', 'arenaPowerup'], item.key) ?? item.costCoins;
                 return (
                   <div
                     key={item.key}
@@ -2893,11 +2816,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleBuyPowerUp(item.key, item.costCoins, item.nameTh)}
-                      className="mt-4 inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap"
+                      disabled={economyOffline || economyBusy !== null}
+                      onClick={() => handleBuyPowerUp(item.key, price, item.nameTh)}
+                      className="mt-4 inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-slate-800 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Coins className="h-3.5 w-3.5 text-amber-300" />
-                      ซื้อเพิ่ม ({item.costCoins} เหรียญ)
+                      ซื้อเพิ่ม ({price} เหรียญ)
                     </button>
                   </div>
                 );
@@ -2922,6 +2846,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               {PET_ACCESSORIES.map((acc) => {
                 const owned = profile.ownedAccessories.includes(acc.id);
                 const equipped = profile.equippedAccessory === acc.id;
+                const price = catalogPrice(economy, ['accessories', 'accessory'], acc.id) ?? acc.costCoins;
                 return (
                   <div
                     key={acc.id}
@@ -2940,8 +2865,9 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleBuyOrEquipAccessory(acc.id, acc.costCoins)}
-                      className={`mt-4 inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap ${
+                      disabled={economyOffline || economyBusy !== null}
+                      onClick={() => handleBuyOrEquipAccessory(acc.id, price)}
+                      className={`mt-4 inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 ${
                         equipped
                           ? 'bg-emerald-600 text-white hover:bg-emerald-700'
                           : owned
@@ -2953,7 +2879,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                         ? 'กำลังสวมใส่ (กดเพื่อถอด)'
                         : owned
                         ? 'สวมใส่ให้คู่หู'
-                        : `ปลดล็อก (${acc.costCoins} เหรียญ)`}
+                        : `ปลดล็อก (${price} เหรียญ)`}
                     </button>
                   </div>
                 );
@@ -2986,7 +2912,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
               </h2>
               <p className="mt-1 max-w-2xl text-xs text-slate-200 sm:text-sm">
                 อ่านข้อความความรู้ O-NET ป.6 และสอบเข้า ม.1 แล้วตัดสินใจตัดสาย “จริง” หรือ “เท็จ” ให้ทันก่อนชนวนหมด!
-                ตอบไวรับโบนัสเหรียญเพิ่ม ทุกครบ 5 ลูกผ่านเวฟรับแจ็คพอต +30 เหรียญและฟื้นโล่ป้องกันทันที
+                ตอบไวให้ทันชนวน ทุกครบ 5 ลูกผ่านเวฟและฟื้นโล่ป้องกันทันที (โหมดฝึกซ้อม ไม่ได้เหรียญ/XP)
               </p>
             </div>
           </div>

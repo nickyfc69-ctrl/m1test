@@ -1,14 +1,12 @@
 /**
- * ร้านค้าเกม (Game Shop) — สกินตัวละคร / กรอบรูป / ไอเทมช่วย / ภารกิจรายวัน
+ * ร้านค้าเกม (Game Shop) — แคตตาล็อกแสดงผล + cache ของเซิร์ฟเวอร์เท่านั้น
  *
- * เหรียญใช้ร่วมกับโปรไฟล์อารีนา (gameArenaEngine): เริ่ม 90 เหรียญ
- * ตอบถูกได้ราว +8–12 เหรียญ/ข้อ ราคาจึงตั้งให้ซื้อไอเทมช่วยได้ตั้งแต่ต้น
- * ส่วนสกิน/กรอบระดับสูงต้องสะสมจากการเล่นหลายแมตช์
- *
- * สถานะร้านค้าเก็บแยกใน localStorage คีย์ smart_m1_game_shop_v1_{userId}
- * โหลดแบบปลอดภัย: ค่าที่เสีย/ไม่รู้จักจะถูกแทนด้วยค่าเริ่มต้นเสมอ
+ * กระเป๋าเหรียญ/XP/ไอเทม/ภารกิจเป็น server-authoritative (ดู economyClient.ts)
+ * ไฟล์นี้เก็บเฉพาะนิยามสินค้า (ชื่อ/อีโมจิ/สี/ราคา fallback สำหรับแสดงผล)
+ * และ load/save cache ที่ sync มาจากเซิร์ฟเวอร์ ห้ามให้/หักเหรียญในเครื่องอีก
+ * ฟังก์ชันเดิมที่เคยแก้ยอดในเครื่องถูกปิดเป็น no-op คืนเหตุผลภาษาไทย
  */
-import { loadArenaProfile, saveArenaProfile } from './gameArenaEngine';
+import { loadArenaProfile } from './gameArenaEngine';
 import { getBangkokDateKey } from './dateUtils';
 
 // ---------------------------------------------------------------------------
@@ -243,124 +241,49 @@ export function getCoinBalance(userId: string): number {
   return loadArenaProfile(userId).coins;
 }
 
-/** เพิ่มเหรียญเข้าโปรไฟล์อารีนา คืนยอดคงเหลือใหม่ */
-export function grantCoins(userId: string, amount: number): number {
-  const profile = loadArenaProfile(userId);
-  const coins = Math.max(0, profile.coins + Math.floor(amount));
-  saveArenaProfile(userId, { ...profile, coins });
-  return coins;
+/** @deprecated เซิร์ฟเวอร์เป็นผู้ให้เหรียญเท่านั้น ฟังก์ชันนี้ไม่แก้ยอดในเครื่อง คืนยอด cache ปัจจุบัน */
+export function grantCoins(userId: string, _amount: number): number {
+  return getCoinBalance(userId);
 }
 
-function spendCoins(userId: string, amount: number): { ok: boolean; coins: number } {
-  const profile = loadArenaProfile(userId);
-  if (profile.coins < amount) return { ok: false, coins: profile.coins };
-  const coins = profile.coins - amount;
-  saveArenaProfile(userId, { ...profile, coins });
-  return { ok: true, coins };
+const SERVER_ONLY_REASON = 'ต้องทำผ่านเซิร์ฟเวอร์ กรุณาเชื่อมต่ออินเทอร์เน็ตแล้วลองอีกครั้ง';
+
+function serverOnlyResult(userId: string): ShopActionResult {
+  return { ok: false, reason: SERVER_ONLY_REASON, state: loadShopState(userId), coins: getCoinBalance(userId) };
 }
 
 // ---------------------------------------------------------------------------
 // ซื้อ / สวมใส่ / ใช้ไอเทม
 // ---------------------------------------------------------------------------
 
-export function buySkin(userId: string, skinId: string): ShopActionResult {
-  const state = loadShopState(userId);
-  const skin = SKINS.find((s) => s.id === skinId);
-  if (!skin) return { ok: false, reason: 'ไม่พบสกินนี้ในร้านค้า', state, coins: getCoinBalance(userId) };
-  if (state.ownedSkins.includes(skinId)) {
-    return { ok: false, reason: 'มีสกินนี้อยู่แล้ว', state, coins: getCoinBalance(userId) };
-  }
-  const paid = spendCoins(userId, skin.price);
-  if (!paid.ok) {
-    return {
-      ok: false,
-      reason: `เหรียญไม่พอ ต้องใช้ ${skin.price} เหรียญ (มีอยู่ ${paid.coins} เหรียญ)`,
-      state,
-      coins: paid.coins,
-    };
-  }
-  const next: ShopState = {
-    ...state,
-    ownedSkins: [...state.ownedSkins, skinId],
-    equippedSkin: skinId,
-  };
-  saveShopState(userId, next);
-  return { ok: true, state: next, coins: paid.coins };
+/** @deprecated ซื้อผ่าน economyClient.purchaseEconomyItem เท่านั้น */
+export function buySkin(userId: string, _skinId: string): ShopActionResult {
+  return serverOnlyResult(userId);
 }
 
-export function buyFrame(userId: string, frameId: string): ShopActionResult {
-  const state = loadShopState(userId);
-  const frame = FRAMES.find((f) => f.id === frameId);
-  if (!frame) return { ok: false, reason: 'ไม่พบกรอบรูปนี้ในร้านค้า', state, coins: getCoinBalance(userId) };
-  if (state.ownedFrames.includes(frameId)) {
-    return { ok: false, reason: 'มีกรอบรูปนี้อยู่แล้ว', state, coins: getCoinBalance(userId) };
-  }
-  const paid = spendCoins(userId, frame.price);
-  if (!paid.ok) {
-    return {
-      ok: false,
-      reason: `เหรียญไม่พอ ต้องใช้ ${frame.price} เหรียญ (มีอยู่ ${paid.coins} เหรียญ)`,
-      state,
-      coins: paid.coins,
-    };
-  }
-  const next: ShopState = {
-    ...state,
-    ownedFrames: [...state.ownedFrames, frameId],
-    equippedFrame: frameId,
-  };
-  saveShopState(userId, next);
-  return { ok: true, state: next, coins: paid.coins };
+/** @deprecated ซื้อผ่าน economyClient.purchaseEconomyItem เท่านั้น */
+export function buyFrame(userId: string, _frameId: string): ShopActionResult {
+  return serverOnlyResult(userId);
 }
 
-export function buyPowerup(userId: string, powerupId: ShopPowerupId): ShopActionResult {
-  const state = loadShopState(userId);
-  const price = POWERUP_PRICES[powerupId];
-  if (price === undefined) {
-    return { ok: false, reason: 'ไม่พบไอเทมนี้ในร้านค้า', state, coins: getCoinBalance(userId) };
-  }
-  const paid = spendCoins(userId, price);
-  if (!paid.ok) {
-    return {
-      ok: false,
-      reason: `เหรียญไม่พอ ต้องใช้ ${price} เหรียญ (มีอยู่ ${paid.coins} เหรียญ)`,
-      state,
-      coins: paid.coins,
-    };
-  }
-  const next: ShopState = {
-    ...state,
-    powerups: { ...state.powerups, [powerupId]: state.powerups[powerupId] + 1 },
-  };
-  saveShopState(userId, next);
-  return { ok: true, state: next, coins: paid.coins };
+/** @deprecated ซื้อผ่าน economyClient.purchaseEconomyItem เท่านั้น */
+export function buyPowerup(userId: string, _powerupId: ShopPowerupId): ShopActionResult {
+  return serverOnlyResult(userId);
 }
 
-/** สวมสกินที่มีอยู่แล้ว (ถ้ายังไม่มี จะไม่เปลี่ยนอะไร) คืนสถานะล่าสุด */
-export function equipSkin(userId: string, skinId: string): ShopState {
-  const state = loadShopState(userId);
-  if (!state.ownedSkins.includes(skinId)) return state;
-  const next = { ...state, equippedSkin: skinId };
-  return saveShopState(userId, next);
+/** @deprecated สวมใส่ผ่าน economyClient.equipEconomyItem เท่านั้น คืน cache ปัจจุบัน */
+export function equipSkin(userId: string, _skinId: string): ShopState {
+  return loadShopState(userId);
 }
 
-/** สวมกรอบรูปที่มีอยู่แล้ว (ถ้ายังไม่มี จะไม่เปลี่ยนอะไร) คืนสถานะล่าสุด */
-export function equipFrame(userId: string, frameId: string): ShopState {
-  const state = loadShopState(userId);
-  if (!state.ownedFrames.includes(frameId)) return state;
-  const next = { ...state, equippedFrame: frameId };
-  return saveShopState(userId, next);
+/** @deprecated สวมใส่ผ่าน economyClient.equipEconomyItem เท่านั้น คืน cache ปัจจุบัน */
+export function equipFrame(userId: string, _frameId: string): ShopState {
+  return loadShopState(userId);
 }
 
-/** ใช้ไอเทมช่วย 1 ชิ้น คืน true เมื่อหักสำเร็จ (มีของพอ) */
-export function consumePowerup(userId: string, powerupId: ShopPowerupId): boolean {
-  const state = loadShopState(userId);
-  if (state.powerups[powerupId] <= 0) return false;
-  saveShopState(userId, {
-    ...state,
-    powerups: { ...state.powerups, [powerupId]: state.powerups[powerupId] - 1 },
-  });
-  return true;
+/** @deprecated เซิร์ฟเวอร์หักไอเทมเองเมื่อใช้ในแมตช์ ฟังก์ชันนี้ไม่แก้ cache คืน false เสมอ */
+export function consumePowerup(_userId: string, _powerupId: ShopPowerupId): boolean {
+  return false;
 }
 
 export interface EquippedAvatar {
@@ -393,45 +316,19 @@ export function getEquippedAvatar(userId: string): EquippedAvatar {
 // ความคืบหน้าภารกิจรายวัน
 // ---------------------------------------------------------------------------
 
-/** บันทึกความคืบหน้าวันนี้ (รีเซ็ตอัตโนมัติเมื่อขึ้นวันใหม่เวลาไทย) คืนสถานะล่าสุด */
+/** @deprecated เซิร์ฟเวอร์บันทึกความคืบหน้าภารกิจจากแมตช์จริงเอง ไม่บันทึกในเครื่อง */
 export function recordDailyProgress(
   userId: string,
-  progress: { matches?: number; correct?: number }
+  _progress: { matches?: number; correct?: number }
 ): ShopState {
-  const state = loadShopState(userId); // load จะรีเซ็ต daily ให้แล้วถ้าเป็นวันใหม่
-  const next: ShopState = {
-    ...state,
-    daily: {
-      ...state.daily,
-      matches: state.daily.matches + Math.max(0, Math.floor(progress.matches ?? 0)),
-      correct: state.daily.correct + Math.max(0, Math.floor(progress.correct ?? 0)),
-    },
-  };
-  return saveShopState(userId, next);
+  return loadShopState(userId);
 }
 
 export function getMissionProgress(state: ShopState, mission: DailyMissionDef): number {
   return mission.metric === 'matches' ? state.daily.matches : state.daily.correct;
 }
 
-/** รับรางวัลภารกิจรายวัน (รับได้ครั้งเดียวต่อวัน) เหรียญเข้ากระเป๋าอารีนา */
-export function claimDailyMission(userId: string, missionId: string): ShopActionResult {
-  const state = loadShopState(userId);
-  const mission = DAILY_MISSIONS.find((m) => m.id === missionId);
-  if (!mission) {
-    return { ok: false, reason: 'ไม่พบภารกิจนี้', state, coins: getCoinBalance(userId) };
-  }
-  if (state.daily.claimed.includes(missionId)) {
-    return { ok: false, reason: 'รับรางวัลภารกิจนี้ไปแล้ววันนี้', state, coins: getCoinBalance(userId) };
-  }
-  if (getMissionProgress(state, mission) < mission.target) {
-    return { ok: false, reason: 'ยังทำภารกิจไม่ครบ', state, coins: getCoinBalance(userId) };
-  }
-  const next: ShopState = {
-    ...state,
-    daily: { ...state.daily, claimed: [...state.daily.claimed, missionId] },
-  };
-  saveShopState(userId, next);
-  const coins = grantCoins(userId, mission.reward);
-  return { ok: true, state: next, coins };
+/** @deprecated รับรางวัลผ่าน economyClient.claimEconomyMission เท่านั้น */
+export function claimDailyMission(userId: string, _missionId: string): ShopActionResult {
+  return serverOnlyResult(userId);
 }
