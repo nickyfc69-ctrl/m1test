@@ -56,6 +56,9 @@ import { SCIENCE_EXPANSION_2026 } from './questionBank/scienceExpansion2026.ts';
 import { THAI_EXPANSION_2026 } from './questionBank/thaiExpansion2026.ts';
 import { SOCIAL_EXPANSION_2026 } from './questionBank/socialExpansion2026.ts';
 import { APTITUDE_EXPANSION_2026 } from './questionBank/aptitudeExpansion2026.ts';
+import { inferMathAptitudeIllustration } from './questionBank/illustrationMathAptitude.ts';
+import { inferScienceSocialIllustration } from './questionBank/illustrationScienceSocial.ts';
+import { inferThaiEnglishIllustration } from './questionBank/illustrationThaiEnglish.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -1313,6 +1316,58 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       }
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'V3_3_5_EXPANSION_2026_1120', nowIso);
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+      throw err;
+    }
+  }
+
+  // Idempotent v3.3.6 migration: data-driven SVG illustrations (2026-12-20).
+  // Infers illustration_type/data from question text for rows that have none;
+  // existing curated illustrations are preserved. Inference engines never
+  // read correctIndex; unknown values are labelled '?' so answers don't leak.
+  const v336IllustrationsApplied = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_6_ILLUSTRATIONS_2026'")
+    .get() as { key: string } | undefined;
+
+  if (!v336IllustrationsApplied) {
+    const nowIso = new Date().toISOString();
+    const rows = db.prepare(`
+      SELECT id, subject, topic, subtopic, question_text, choices_json
+      FROM protected_questions
+      WHERE illustration_type IS NULL OR illustration_type = '' OR illustration_type = 'none'
+    `).all() as unknown as Array<{
+      id: string; subject: string; topic: string; subtopic: string;
+      question_text: string; choices_json: string;
+    }>;
+    const updateIllusStmt = db.prepare(`
+      UPDATE protected_questions
+      SET illustration_type = ?, illustration_data_json = ?, updated_at = ?
+      WHERE id = ?
+    `);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of rows) {
+        let choices: string[] = [];
+        try { choices = JSON.parse(row.choices_json) as string[]; } catch { choices = []; }
+        const input = {
+          id: row.id, subject: row.subject as ProtectedQuestion['subject'],
+          topic: row.topic, subtopic: row.subtopic,
+          question: row.question_text, choices,
+        };
+        const inferred =
+          row.subject === 'math' || row.subject === 'aptitude'
+            ? inferMathAptitudeIllustration(input)
+            : row.subject === 'science' || row.subject === 'social'
+              ? inferScienceSocialIllustration(input)
+              : inferThaiEnglishIllustration(input);
+        if (!inferred) continue;
+        updateIllusStmt.run(inferred.type, JSON.stringify(inferred.data), nowIso, row.id);
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_6_ILLUSTRATIONS_2026', nowIso);
       db.exec('COMMIT');
       cachedQcReport = null;
     } catch (err) {

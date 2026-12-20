@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock, Loader2, Sparkles, Timer } from 'lucide-react';
 import { CHOICE_LABELS } from '../../types/exam';
+import type { IllustrationType } from '../../types/exam';
+import { QuestionIllustration } from '../QuestionIllustration';
 import {
   fetchMatchState,
   pvpSubjectLabel,
@@ -14,13 +16,18 @@ import type {
   PvpPowerupType,
   SubmitAnswerResult,
 } from '../../lib/pvpQuestions';
-import { consumePowerup, loadShopState } from '../../lib/gameShop';
+import { loadShopState } from '../../lib/gameShop';
+import { ensureEconomyWithLegacyImport, loadCachedEconomy } from '../../lib/economyClient';
 import {
   playClickSound,
   playCorrectChime,
   playPowerUpSound,
   playTickUrgent,
   playWrongBuzz,
+  playMatchStartSound,
+  playRoundChangeSound,
+  playStreakSound,
+  playTimeoutSound,
 } from '../../lib/gameSoundFx';
 
 /**
@@ -31,12 +38,19 @@ import {
  * - นับถอยหลังจาก me.deadlineAt โดยชดเชยเวลาด้วย serverNow offset
  * - ตอบผ่าน submitAnswer เซิร์ฟเวอร์ตรวจ/ให้คะแนน แล้วจึงโชว์เฉลยจาก response
  * - หมดเวลา ส่ง choiceIndex -1 ครั้งเดียวต่อข้อ กันกดซ้ำด้วย ref guard
- * - power-up เรียกเซิร์ฟเวอร์ก่อน สำเร็จจึงหักไอเทมในร้านค้า (local inventory)
+ * - power-up เซิร์ฟเวอร์หักไอเทมใน inventory จริงเอง client ไม่หักในเครื่อง
+ *   จำนวนคงเหลือแสดงจาก economy /me (cache ล่าสุดระหว่างรอ)
  * - หลุดการเชื่อมต่อ/รีเฟรช: state ล่าสุดจากเซิร์ฟเวอร์กู้ข้อปัจจุบันให้เอง
  */
 
 const POLL_MS = 1500;
 const REVEAL_MS = 1600;
+
+/** Server payload for the current question, including its illustration. */
+type PvpQuestionWithIllustration = PvpCurrentQuestion & {
+  illustration_type?: IllustrationType;
+  illustration_data?: Record<string, unknown> | null;
+};
 
 interface Reveal {
   question: PvpCurrentQuestion;
@@ -46,7 +60,7 @@ interface Reveal {
 
 export interface ServerMatchPlayProps {
   matchId: string;
-  /** uid ของผู้เล่น สำหรับไอเทมร้านค้า (local inventory) */
+  /** uid ของผู้เล่น สำหรับแสดงจำนวนไอเทมจากเซิร์ฟเวอร์ */
   userId: string;
   /** state ตั้งต้นจาก create/join ถ้ามี ลดการกระพริบรอโหลด */
   initialState?: PvpMatchState | null;
@@ -109,21 +123,45 @@ export const ServerMatchPlay: React.FC<ServerMatchPlayProps> = ({
     onStateRef.current?.(next);
   }, []);
 
-  const refreshInventory = useCallback(() => {
-    try {
-      const shop = loadShopState(userId);
-      setInventory({
-        fifty: Math.max(0, shop.powerups.fifty ?? 0),
-        extraTime: Math.max(0, shop.powerups.extraTime ?? 0),
-      });
-    } catch {
-      // โหลดร้านค้าไม่ได้ ปุ่ม power-up จะแสดงจำนวนเดิม
+  const applyInventoryCounts = useCallback((fifty: number, extraTime: number) => {
+    setInventory({ fifty: Math.max(0, fifty), extraTime: Math.max(0, extraTime) });
+  }, []);
+
+  /** แสดงจำนวนจาก cache ก่อน แล้วดึงยอดจริงจากเซิร์ฟเวอร์ (economy /me) */
+  const refreshInventory = useCallback(async () => {
+    const cached = loadCachedEconomy(userId);
+    if (cached) {
+      applyInventoryCounts(cached.inventory.powerups.fifty, cached.inventory.powerups.extraTime);
+    } else {
+      try {
+        const shop = loadShopState(userId);
+        applyInventoryCounts(shop.powerups.fifty ?? 0, shop.powerups.extraTime ?? 0);
+      } catch {
+        // แสดงจำนวนเดิมระหว่างรอเซิร์ฟเวอร์
+      }
     }
-  }, [userId]);
+    try {
+      const { state: economy } = await ensureEconomyWithLegacyImport(userId);
+      applyInventoryCounts(
+        economy.inventory.powerups.fifty,
+        economy.inventory.powerups.extraTime
+      );
+    } catch {
+      // ออฟไลน์: ใช้ cache ล่าสุดจากเซิร์ฟเวอร์แสดงต่อไป
+    }
+  }, [userId, applyInventoryCounts]);
 
   useEffect(() => {
-    refreshInventory();
+    void refreshInventory();
   }, [refreshInventory]);
+
+  // แมตช์จบ: sync กระเป๋าเหรียญ/XP จากเซิร์ฟเวอร์ (รางวัลแมตช์เซิร์ฟเวอร์ให้เอง)
+  const economySyncedOnFinishRef = useRef(false);
+  useEffect(() => {
+    if (state?.status !== 'finished' || economySyncedOnFinishRef.current) return;
+    economySyncedOnFinishRef.current = true;
+    void refreshInventory();
+  }, [state?.status, refreshInventory]);
 
   // แจ้ง parent ด้วย state ตั้งต้นทันที (อันดับสด/สกอร์บอร์ดไม่ต้องรอ poll แรก)
   const initialAppliedRef = useRef(false);
@@ -168,6 +206,20 @@ export const ServerMatchPlay: React.FC<ServerMatchPlayProps> = ({
     []
   );
 
+  const startedSoundRef = useRef(false);
+  const lastQuestionIndexRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (state?.status === 'playing' && !startedSoundRef.current) {
+      startedSoundRef.current = true;
+      playMatchStartSound();
+    }
+    const idx = state?.currentQuestion?.index;
+    if (typeof idx === 'number') {
+      if (lastQuestionIndexRef.current !== null && idx !== lastQuestionIndexRef.current) playRoundChangeSound();
+      lastQuestionIndexRef.current = idx;
+    }
+  }, [state?.status, state?.currentQuestion?.index]);
+
   const answer = useCallback(
     async (choiceIndex: number) => {
       const current = stateRef.current;
@@ -186,8 +238,11 @@ export const ServerMatchPlay: React.FC<ServerMatchPlayProps> = ({
         revealRef.current = nextReveal;
         setReveal(nextReveal);
         applyState(result.state);
-        if (result.correct) {
+        if (choiceIndex === -1) {
+          playTimeoutSound();
+        } else if (result.correct) {
           playCorrectChime(Math.min(6, result.state.me.correctCount));
+          if (result.state.me.correctCount >= 3) playStreakSound(result.state.me.correctCount);
         } else {
           playWrongBuzz();
         }
@@ -258,15 +313,23 @@ export const ServerMatchPlay: React.FC<ServerMatchPlayProps> = ({
       if (!current || current.status !== 'playing' || current.me.finished) return;
       if (!current.currentQuestion || revealRef.current || submittingRef.current) return;
       if (powerupBusy) return;
-      const shopId = type === 'fifty' ? 'fifty' : 'extraTime';
-      if ((type === 'fifty' ? inventory.fifty : inventory.extraTime) <= 0) return;
+      if ((type === 'fifty' ? inventory.fifty : inventory.extraTime) <= 0) {
+        setActionError(
+          'ไอเทมช่วยชิ้นนี้หมดแล้ว ซื้อเพิ่มได้ที่ร้านค้าเกม (แท็บไอเทมช่วย) แล้วกลับมาใช้ในแมตช์ถัดไป'
+        );
+        return;
+      }
       setPowerupBusy(type);
       setActionError(null);
       try {
-        // เซิร์ฟเวอร์อนุมัติก่อน สำเร็จจึงหักไอเทมในเครื่อง
+        // เซิร์ฟเวอร์ตรวจและหักไอเทมจริงเอง client ไม่หักในเครื่อง
         const result = await usePowerup(matchId, type);
-        consumePowerup(userId, shopId);
-        refreshInventory();
+        // อัปเดตจำนวนแสดงผลจากเซิร์ฟเวอร์ (ระหว่างรอ ลดตัวเลขแสดงผลลง 1)
+        setInventory((prev) => ({
+          fifty: type === 'fifty' ? Math.max(0, prev.fifty - 1) : prev.fifty,
+          extraTime: type === 'time' ? Math.max(0, prev.extraTime - 1) : prev.extraTime,
+        }));
+        void refreshInventory();
         playPowerUpSound();
         if (type === 'fifty' && Array.isArray(result.eliminated)) {
           hiddenForIndexRef.current = current.currentQuestion.index;
@@ -274,14 +337,20 @@ export const ServerMatchPlay: React.FC<ServerMatchPlayProps> = ({
         }
         applyState(result.state);
       } catch (err) {
-        setActionError(
-          err instanceof Error ? err.message : 'ใช้ไอเทมช่วยไม่สำเร็จ กรุณาลองอีกครั้ง'
-        );
+        const message = err instanceof Error ? err.message : '';
+        if (/NO_POWERUP|ไม่มีไอเทม|ไอเทม.*หมด|หมดแล้ว/.test(message)) {
+          setActionError(
+            'ไอเทมช่วยชิ้นนี้หมดแล้ว ซื้อเพิ่มได้ที่ร้านค้าเกม (แท็บไอเทมช่วย) แล้วกลับมาใช้ในแมตช์ถัดไป'
+          );
+          void refreshInventory();
+        } else {
+          setActionError(message || 'ใช้ไอเทมช่วยไม่สำเร็จ กรุณาลองอีกครั้ง');
+        }
       } finally {
         setPowerupBusy(null);
       }
     },
-    [matchId, userId, inventory, powerupBusy, applyState, refreshInventory]
+    [matchId, inventory, powerupBusy, applyState, refreshInventory]
   );
 
   if (!state) {
@@ -347,7 +416,9 @@ export const ServerMatchPlay: React.FC<ServerMatchPlayProps> = ({
   }
 
   // กำลังแข่ง: ระหว่างโชว์เฉลยใช้ snapshot คำถามที่เพิ่งตอบ
-  const question = reveal?.question ?? state.currentQuestion;
+  const question = (reveal?.question ?? state.currentQuestion) as
+    | PvpQuestionWithIllustration
+    | null;
   const iFinished = state.me.finished || (!question && !reveal);
   const perQuestionSec = Math.max(1, state.perQuestionSec || 20);
   const barDenominator = perQuestionSec + (state.me.timeUsed ? 10 : 0);
@@ -358,14 +429,12 @@ export const ServerMatchPlay: React.FC<ServerMatchPlayProps> = ({
     submitting ||
     powerupBusy !== null ||
     state.me.fiftyUsed ||
-    hiddenChoices.length > 0 ||
-    inventory.fifty <= 0;
+    hiddenChoices.length > 0;
   const timeDisabled =
     Boolean(reveal) ||
     submitting ||
     powerupBusy !== null ||
-    state.me.timeUsed ||
-    inventory.extraTime <= 0;
+    state.me.timeUsed;
 
   return (
     <div className="space-y-4">
@@ -418,6 +487,18 @@ export const ServerMatchPlay: React.FC<ServerMatchPlayProps> = ({
           <p className="mt-4 text-lg font-bold leading-relaxed text-slate-900">
             {question.question}
           </p>
+
+          {question.illustration_type &&
+            question.illustration_type !== 'none' &&
+            question.illustration_data && (
+              <div className="mt-3 w-full min-w-0 overflow-x-auto">
+                <QuestionIllustration
+                  type={question.illustration_type}
+                  data={question.illustration_data}
+                  compact
+                />
+              </div>
+            )}
 
           <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             {question.choices.map((choice, idx) => {

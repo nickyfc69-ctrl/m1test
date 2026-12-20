@@ -76,6 +76,7 @@ import {
   saveMasteryPolicyConfig,
 } from './masteryPolicyService.ts';
 import { registerPvpMatchRoutes } from './pvpMatchRoutes.ts';
+import { grantExamReward, registerEconomyRoutes } from './economyRoutes.ts';
 
 interface SecureExamRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -1297,6 +1298,10 @@ export function createSecureExamRouter(
   });
 
   registerPvpMatchRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
+
+  /* ==================== ECONOMY: SERVER-AUTHORITATIVE WALLET/SHOP ==================== */
+
+  registerEconomyRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
 
   /* ==================== ADMIN QUESTION BANK & PHASE 5 ACADEMIC QC ENDPOINTS ==================== */
 
@@ -3659,6 +3664,20 @@ export function createSecureExamRouter(
           detail: `Authoritatively graded ${sessionId}: ${score}/${totalQuestions} (${accuracy}%) | integrity=${finalIntegrity.integrityLevel} tabSwitch=${finalIntegrity.tabSwitchCount} rapidGuess=${finalIntegrity.rapidGuessCount}`,
         });
 
+        // Server economy reward for the first (only) authoritative submit.
+        // Idempotent per session; a failure here must never break the submit.
+        let economyReward: { coins: number; xp: number } | null = null;
+        try {
+          const grant = grantExamReward(
+            db,
+            { uid: principal.id, sessionId, score, totalQuestions },
+            { audit: logAudit, actorRole: principal.role, ipAddress: getClientIp(req) }
+          );
+          if (grant) economyReward = { coins: grant.grantedCoins, xp: grant.grantedXp };
+        } catch (err) {
+          console.error('[economy] Exam reward failed', sessionId, err);
+        }
+
         const questions = questionIds
           .map((id) => qMap.get(id))
           .filter((q): q is ProtectedQuestion => Boolean(q))
@@ -3673,6 +3692,7 @@ export function createSecureExamRouter(
           session: rowToExamSession(updatedRow, revealedAnswers),
           questions,
           revealedAnswers,
+          economyReward,
         });
       } catch (err) {
         try {
