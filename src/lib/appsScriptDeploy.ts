@@ -53,9 +53,9 @@ function redact(text: string): string {
 }
 
 /** Files uploaded to the Apps Script project (names without extension, per API). */
-export function buildAppsScriptFiles(): AppsScriptFilePayload[] {
+export function buildAppsScriptFiles(spreadsheetId?: string | null): AppsScriptFilePayload[] {
   return [
-    { name: 'Code', type: 'SERVER_JS', source: generateGasCodeGs() },
+    { name: 'Code', type: 'SERVER_JS', source: generateGasCodeGs(spreadsheetId) },
     { name: 'Setup', type: 'SERVER_JS', source: generateGasSetupGs() },
     { name: 'Tests', type: 'SERVER_JS', source: generateGasTestsGs() },
     { name: 'Index', type: 'HTML', source: generateGasIndexHtml() },
@@ -154,7 +154,8 @@ async function scriptApiFetch(
 export async function deployAppsScriptProject(
   token: string,
   knownScriptId?: string | null,
-  fetchFn: FetchFn = fetch
+  fetchFn: FetchFn = fetch,
+  spreadsheetId?: string | null
 ): Promise<AppsScriptDeployResult> {
   let scriptId: string | null = null;
   let createdProject = false;
@@ -194,7 +195,7 @@ export async function deployAppsScriptProject(
 
   await scriptApiFetch(fetchFn, token, `/projects/${encodeURIComponent(scriptId)}/content`, {
     method: 'PUT',
-    body: JSON.stringify({ files: buildAppsScriptFiles() }),
+    body: JSON.stringify({ files: buildAppsScriptFiles(spreadsheetId) }),
   });
 
   const version = await scriptApiFetch(

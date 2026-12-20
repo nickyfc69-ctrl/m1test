@@ -10,15 +10,21 @@ import { Question } from '../types/exam';
  * overwrites, so GAS history survives reinstalls.
  */
 
-export function generateGasCodeGs(): string {
+export function generateGasCodeGs(spreadsheetId?: string | null): string {
+  // Installer embeds the real DB spreadsheet ID so GAS never guesses by
+  // file name (duplicate-name empty DBs caused "ไม่พบข้อสอบ" on live).
+  // ZIP fallback passes nothing -> placeholder '' -> Drive search recovery.
+  const embeddedId =
+    spreadsheetId && /^[A-Za-z0-9_-]+$/.test(spreadsheetId) ? spreadsheetId : '';
   return `/**
  * SMART M.1 EXAM MASTER — Apps Script Edition (full exam app)
  * Server controller (Code.gs). Grading is server-side only.
  */
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.1.1';
 const FOLDER_NAME = 'SMART_M1_EXAM_MASTER_V2.0';
 const DB_NAME = 'SMART_M1_EXAM_MASTER_V2_DB';
+const EMBEDDED_SPREADSHEET_ID = '${embeddedId}';
 const EXAM_DATE = '2027-03-20';
 const SUBJECTS = ['math', 'science', 'english', 'thai', 'social', 'aptitude'];
 const GRADES = ['P4', 'P5', 'P6'];
@@ -36,32 +42,134 @@ function doGet(e) {
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
+let resolvedDbSpreadsheet_ = null;
+
+function questionRowCount_(ss) {
+  try {
+    const sheet = ss.getSheetByName('Questions_100');
+    if (!sheet) return 0;
+    return Math.max(0, sheet.getLastRow() - 1);
+  } catch (err) {
+    return 0;
+  }
+}
+
+function openSpreadsheetSafe_(id) {
+  if (!id) return null;
+  try {
+    return SpreadsheetApp.openById(id);
+  } catch (err) {
+    return null;
+  }
+}
+
+/** All Drive files named DB_NAME that open as spreadsheets, with row counts. */
+function searchDbCandidates_() {
+  const out = [];
+  try {
+    const files = DriveApp.getFilesByName(DB_NAME);
+    while (files.hasNext()) {
+      const file = files.next();
+      const ss = openSpreadsheetSafe_(file.getId());
+      if (ss) out.push({ ss: ss, rows: questionRowCount_(ss) });
+    }
+  } catch (err) { /* Drive search unavailable: candidates stay empty */ }
+  return out;
+}
+
+/**
+ * Resolve the DB spreadsheet that actually contains questions.
+ * Order: installer-embedded ID -> saved Script Property -> Drive search by
+ * name picking the file whose Questions_100 has the most rows. An empty DB
+ * is never cached as authoritative, so a stale/duplicate empty file cannot
+ * shadow the installer's full database.
+ */
 function getOrCreateDbSpreadsheet_() {
+  if (resolvedDbSpreadsheet_) return resolvedDbSpreadsheet_;
   const props = PropertiesService.getScriptProperties();
   const savedId = props.getProperty('SPREADSHEET_ID');
-  if (savedId) {
-    try {
-      return SpreadsheetApp.openById(savedId);
-    } catch (err) {
-      // Fallback to search or create
+  let firstEmpty = null;
+
+  const candidateIds = [EMBEDDED_SPREADSHEET_ID, savedId];
+  for (let i = 0; i < candidateIds.length; i++) {
+    const id = candidateIds[i];
+    if (!id || (i > 0 && id === candidateIds[0])) continue;
+    const ss = openSpreadsheetSafe_(id);
+    if (!ss) continue;
+    if (questionRowCount_(ss) > 0) {
+      if (savedId !== ss.getId()) props.setProperty('SPREADSHEET_ID', ss.getId());
+      resolvedDbSpreadsheet_ = ss;
+      return ss;
     }
+    if (!firstEmpty) firstEmpty = ss;
   }
-  const files = DriveApp.getFilesByName(DB_NAME);
-  if (files.hasNext()) {
-    const file = files.next();
-    props.setProperty('SPREADSHEET_ID', file.getId());
-    return SpreadsheetApp.openById(file.getId());
+
+  const candidates = searchDbCandidates_();
+  let best = null;
+  candidates.forEach(function (c) {
+    if (c.rows > 0 && (!best || c.rows > best.rows)) best = c;
+  });
+  if (best) {
+    props.setProperty('SPREADSHEET_ID', best.ss.getId());
+    resolvedDbSpreadsheet_ = best.ss;
+    return best.ss;
   }
-  const ss = SpreadsheetApp.create(DB_NAME);
-  props.setProperty('SPREADSHEET_ID', ss.getId());
-  return ss;
+
+  // No file with questions anywhere. Prefer the designated empty DB
+  // (embedded/saved) so setup/import targets stay stable, then any
+  // same-name file, then create one. Empty DBs found by search/creation
+  // are NOT written to Script Properties: once the installer fills a DB,
+  // the recovery search above will find and adopt it.
+  if (firstEmpty) {
+    resolvedDbSpreadsheet_ = firstEmpty;
+    return firstEmpty;
+  }
+  if (candidates.length > 0) {
+    resolvedDbSpreadsheet_ = candidates[0].ss;
+    return candidates[0].ss;
+  }
+  const created = SpreadsheetApp.create(DB_NAME);
+  resolvedDbSpreadsheet_ = created;
+  return created;
+}
+
+/** Normalizes ป.6 / 6 / P6 / Grade 6 -> P6 (null when unrecognized). */
+function normalizeGrade_(raw) {
+  const s = String(raw == null ? '' : raw).trim().toUpperCase();
+  if (!s) return null;
+  if (GRADES.indexOf(s) !== -1) return s;
+  const m = s.match(/(?:^|\\D)([456])(?!\\d)/);
+  return m ? 'P' + m[1] : null;
 }
 
 function inferGrade_(code, gradeLevel) {
-  const g = String(gradeLevel || '').toUpperCase();
-  if (GRADES.indexOf(g) !== -1) return g;
+  const fromColumn = normalizeGrade_(gradeLevel);
+  if (fromColumn) return fromColumn;
   const m = String(code || '').toUpperCase().match(/P([456])(?![0-9])/);
   return m ? 'P' + m[1] : 'P6';
+}
+
+/** Normalizes Thai/English subject labels and code prefixes -> subject key. */
+function normalizeSubject_(raw, code) {
+  const s = String(raw == null ? '' : raw).trim().toLowerCase();
+  const map = {
+    math: 'math', maths: 'math', mathematics: 'math', mat: 'math',
+    'คณิตศาสตร์': 'math', 'คณิต': 'math',
+    science: 'science', sci: 'science',
+    'วิทยาศาสตร์': 'science', 'วิทย์': 'science',
+    english: 'english', eng: 'english',
+    'ภาษาอังกฤษ': 'english', 'อังกฤษ': 'english',
+    thai: 'thai', tha: 'thai',
+    'ภาษาไทย': 'thai', 'ไทย': 'thai',
+    social: 'social', 'social studies': 'social', soc: 'social',
+    'สังคมศึกษา': 'social', 'สังคม': 'social',
+    aptitude: 'aptitude', reasoning: 'aptitude', apt: 'aptitude',
+    'ความถนัด': 'aptitude',
+  };
+  if (map[s]) return map[s];
+  const prefix = String(code || '').toUpperCase().match(/^(MAT|SCI|ENG|THA|SOC|APT)/);
+  if (prefix) return map[prefix[1].toLowerCase()];
+  return s;
 }
 
 /** Reads Questions_100 by header name (installer schema, gradeLevel optional). */
@@ -98,7 +206,7 @@ function getAllQuestions_() {
     out.push({
       id: String(pick(r, ['id', 'code']) || code),
       code: code,
-      subject: String(pick(r, ['subject']) || ''),
+      subject: normalizeSubject_(pick(r, ['subject']), code),
       topic: String(pick(r, ['topic']) || ''),
       difficulty: String(pick(r, ['difficulty']) || ''),
       grade: inferGrade_(code, pick(r, ['gradeLevel', 'grade'])),
@@ -154,7 +262,14 @@ function getGasStats() {
     if (bySubject[q.subject] !== undefined) bySubject[q.subject]++;
     if (byGrade[q.grade] !== undefined) byGrade[q.grade]++;
   });
-  return { version: APP_VERSION, examDate: EXAM_DATE, total: all.length, bySubject: bySubject, byGrade: byGrade };
+  return {
+    version: APP_VERSION,
+    examDate: EXAM_DATE,
+    spreadsheetId: getOrCreateDbSpreadsheet_().getId(),
+    total: all.length,
+    bySubject: bySubject,
+    byGrade: byGrade,
+  };
 }
 
 function startExam(opts) {
@@ -605,6 +720,7 @@ export function generateGasIndexHtml(): string {
     </section>
 
     <p class="foot">ตัวสำรอง (Apps Script Edition) ไม่เชื่อมบัญชีหลัก เหรียญ/เลเวล/ประวัติหลักอยู่ในเว็บหลักเท่านั้น<br/>ผลสอบของหน้านี้บันทึกใน Google Sheets แท็บ GAS_Results</p>
+    <p class="foot" id="dbInfo" style="font-size:11px;opacity:.75;"></p>
   </div>
   <script>
     var SUBJECTS = [
@@ -680,6 +796,7 @@ export function generateGasIndexHtml(): string {
         .withSuccessHandler(function (s) {
           stats = s;
           document.getElementById('homeStatus').textContent = 'คลังข้อสอบพร้อม ' + s.total + ' ข้อ · เลือกวิชา/ชั้นแล้วเริ่มได้เลย';
+          document.getElementById('dbInfo').textContent = 'ฐานข้อมูล: ' + (s.spreadsheetId || '-') + ' · ' + s.total + ' ข้อ';
           renderPickers();
         })
         .withFailureHandler(function (e) {

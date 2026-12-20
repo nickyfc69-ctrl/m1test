@@ -45,6 +45,15 @@ function jsonRes(status, body) {
   check('manifest oauthScopes present', Array.isArray(manifest.oauthScopes) && manifest.oauthScopes.length >= 2);
   check('extractWebAppUrl', extractWebAppUrl({ entryPoints: [{ entryPointType: 'WEB_APP', webApp: { url: 'https://script.google.com/macros/s/X/exec' } }] }) === 'https://script.google.com/macros/s/X/exec');
   check('extractWebAppUrl null', extractWebAppUrl({ entryPoints: [] }) === null);
+  const withSheet = buildAppsScriptFiles('SHEET_123-abc');
+  check(
+    'embedded spreadsheetId in Code.gs',
+    withSheet[0].source.includes("EMBEDDED_SPREADSHEET_ID = 'SHEET_123-abc'")
+  );
+  check(
+    'no spreadsheetId -> placeholder search',
+    files[0].source.includes("EMBEDDED_SPREADSHEET_ID = ''")
+  );
 }
 
 // Create-new flow
@@ -62,7 +71,7 @@ function jsonRes(status, body) {
       });
     return jsonRes(404, { error: { message: 'not found' } });
   };
-  const r = await deployAppsScriptProject('tok', null, mockFetch);
+  const r = await deployAppsScriptProject('tok', null, mockFetch, 'SHEET_123-abc');
   check('create: scriptId', r.scriptId === 'SID1');
   check('create: createdProject', r.createdProject === true);
   check('create: projectUrl', r.projectUrl === 'https://script.google.com/d/SID1/edit');
@@ -70,6 +79,10 @@ function jsonRes(status, body) {
   check('create: version 1', r.versionNumber === 1);
   const contentCall = calls.find((c) => c.url.endsWith('/content'));
   check('create: content PUT 5 files', contentCall?.method === 'PUT' && contentCall.body.files.length === 5);
+  check(
+    'create: deployed Code.gs embeds spreadsheetId',
+    contentCall.body.files[0].source.includes("EMBEDDED_SPREADSHEET_ID = 'SHEET_123-abc'")
+  );
   const depCall = calls.find((c) => c.url.endsWith('/deployments') && c.method === 'POST');
   check('create: deployment config', depCall?.body.versionNumber === 1 && depCall.body.manifestFileName === 'appsscript');
 }

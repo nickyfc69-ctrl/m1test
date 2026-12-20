@@ -904,7 +904,7 @@ export async function runAutomatedCloudProvisioning(
     appsScriptError: null,
   };
   try {
-    const deployed = await deployAppsScriptProject(token, db.cloud.appsScriptId);
+    const deployed = await deployAppsScriptProject(token, db.cloud.appsScriptId, fetch, sheet.id);
     appsScriptFields = {
       appsScriptId: deployed.scriptId,
       appsScriptProjectUrl: deployed.projectUrl,
