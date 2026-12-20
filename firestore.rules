@@ -526,7 +526,9 @@ service cloud.firestore {
         incoming().status == 'waiting' &&
         incoming().guestUid == null &&
         incoming().questions is list &&
-        incoming().questions.size() == 10 &&
+        incoming().questions.size() == 0 &&
+        incoming().matchId is string &&
+        incoming().matchId.size() > 0 &&
         incoming().round == 1;
       allow update: if isSignedIn() && (
         // Guest joins a waiting room (only into an empty guest slot, never the host)
@@ -540,31 +542,22 @@ service cloud.firestore {
           request.auth.uid == existing().guestUid &&
           incoming().guestUid == null &&
           incoming().diff(existing()).affectedKeys().hasOnly(['guestUid', 'guestName', 'guestProgress', 'updatedAt'])) ||
-        // Host controls the match: start / rematch (new questions, reset progress)
+        // Host controls the match: start / rematch. Questions, progress and
+        // scores live only on the server match (matchId); never in this doc.
         (request.auth.uid == existing().hostUid &&
           incoming().hostUid == existing().hostUid &&
           incoming().guestUid == existing().guestUid &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'questions', 'hostProgress', 'guestProgress', 'round', 'startedAt', 'updatedAt', 'subject', 'source'])) ||
-        // Each player updates only their own progress
-        (request.auth.uid == existing().hostUid &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['hostProgress', 'updatedAt'])) ||
-        (request.auth.uid == existing().guestUid &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['guestProgress', 'updatedAt'])) ||
-        // Either participant closes the room once both players have finished
-        ((request.auth.uid == existing().hostUid || request.auth.uid == existing().guestUid) &&
-          incoming().status == 'finished' &&
-          existing().hostProgress.finished == true &&
-          existing().guestProgress.finished == true &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'matchId', 'subject', 'round', 'startedAt', 'updatedAt']))
       );
       allow delete: if isSignedIn() && request.auth.uid == existing().hostUid;
     }
 
-    // PvP Battle Stats / Leaderboard (doc id = player uid, cumulative W/L/D + points)
+    // PvP Battle Stats / Leaderboard: server-authoritative (SQLite
+    // pvp_player_stats via GET /api/pvp/leaderboard). Clients may read any
+    // legacy docs but can never write stats.
     match /pvp_stats/{uid} {
       allow get, list: if isSignedIn();
-      allow create, update: if isSignedIn() && request.auth.uid == uid;
-      allow delete: if false;
+      allow create, update, delete: if false;
     }
 
     // Classroom Tournament (<=30 players) + Team 2v2 rooms; doc id = 6-digit
@@ -581,8 +574,10 @@ service cloud.firestore {
         incoming().status == 'waiting' &&
         incoming().subject is string &&
         incoming().questions is list &&
-        incoming().questions.size() == 10 &&
-        incoming().questionSource in ['server', 'local'] &&
+        incoming().questions.size() == 0 &&
+        incoming().questionSource == 'server' &&
+        (!('matchId' in incoming()) || incoming().matchId == null ||
+          incoming().matchId is string) &&
         incoming().round == 1 &&
         incoming().startedAt == null;
       allow update: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
@@ -592,7 +587,7 @@ service cloud.firestore {
             incoming().status == 'playing' &&
             incoming().hostUid == existing().hostUid &&
             incoming().diff(existing()).affectedKeys()
-              .hasOnly(['status', 'startedAt', 'updatedAt'])) ||
+              .hasOnly(['status', 'startedAt', 'updatedAt', 'matchId'])) ||
           (existing().status == 'playing' &&
             incoming().status == 'finished' &&
             exists(/databases/$(database)/documents/$(roomCollection)/$(code)/players/$(request.auth.uid)) &&
@@ -618,12 +613,20 @@ service cloud.firestore {
           incoming().finished == false &&
           incoming().left == false &&
           (!('team' in incoming()) || incoming().team in ['A', 'B']);
+        // Presence only: score/currentIndex/correctCount/finished are
+        // server-authoritative and must stay at their initial values.
         allow update: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
           isSignedIn() &&
           playerUid == request.auth.uid &&
           existing().uid == request.auth.uid &&
           incoming().uid == existing().uid &&
-          (!('team' in existing()) || incoming().team == existing().team);
+          incoming().score == existing().score &&
+          incoming().currentIndex == existing().currentIndex &&
+          incoming().correctCount == existing().correctCount &&
+          incoming().finished == existing().finished &&
+          (!('team' in existing()) || incoming().team == existing().team) &&
+          incoming().diff(existing()).affectedKeys()
+            .hasOnly(['left', 'updatedAt', 'displayName', 'avatar', 'avatarUrl']);
         allow delete: if roomCollection in ['pvp_tournaments', 'pvp_teams'] &&
           isSignedIn() && playerUid == request.auth.uid;
       }

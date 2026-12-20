@@ -1,26 +1,18 @@
-import {
-  collection,
-  doc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  runTransaction,
-  serverTimestamp,
-} from 'firebase/firestore';
-import { firebaseAuth, firestoreDb } from './firebaseClient';
-import { MATCH_DECKS } from './gameArenaEngine';
-import { OFFLINE_PRACTICE_POOL } from '../data/offlinePracticePool';
+import { firebaseAuth } from './firebaseClient';
 import { SUBJECT_MAP } from '../types/exam';
 import type { SubjectKey } from '../types/exam';
 
 /**
- * คำถาม + สถิติสำหรับโหมด PvP ดวลเรียลไทม์ 1v1
+ * Server-authoritative PvP match API client (anti-cheat)
  *
- * คำถามหลักมาจากเซิร์ฟเวอร์ POST /api/pvp/questions (คลังข้อสอบหลัก
- * protected_questions, ต้องล็อกอินและบัญชี ACTIVE) ถ้าเรียกไม่สำเร็จทุกกรณี
- * (ออฟไลน์ / เซิร์ฟเวอร์ล่ม / ข้อไม่พอ) จะ fallback ไปคลังเกมฝั่ง client เดิม
- * (MATCH_DECKS + OFFLINE_PRACTICE_POOL) เพื่อให้เล่นต่อได้เสมอ
+ * คำถาม เฉลย คะแนน เวลา และสถิติทั้งหมดอยู่บนเซิร์ฟเวอร์เท่านั้น
+ * client ไม่เคยได้รับเฉลยล่วงหน้า (currentQuestion ไม่มีเฉลย) จะรู้ผล
+ * ก็ต่อเมื่อเซิร์ฟเวอร์ตอบกลับหลังส่งคำตอบแล้วเท่านั้น
+ * ไม่มี fallback ไปคลังคำถามในเครื่อง และไม่มีการบันทึกสถิติจากฝั่ง client
+ * (สถิติ/กระดานอันดับเซิร์ฟเวอร์เป็นผู้บันทึกและคำนวณเอง)
+ *
+ * ทุก endpoint ใช้ Firebase ID token (Bearer) + X-Requested-With
+ * เหมือน fetch คำถาม PvP เดิม
  */
 
 export type PvpSubject =
@@ -42,146 +34,6 @@ export const PVP_SUBJECTS: Array<{ key: PvpSubject; label: string }> = [
   { key: 'aptitude', label: 'ความถนัดและเหตุผล' },
 ];
 
-export interface PvpQuestion {
-  id: string;
-  subject: string;
-  question: string;
-  choices: [string, string, string, string];
-  correctIndex: number;
-  explanation?: string;
-}
-
-export type PvpQuestionSource = 'server' | 'local';
-
-function shuffle<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
-
-const DECK_SUBJECT: Record<string, SubjectKey> = {
-  english_onet: 'english',
-  math_formulas: 'math',
-  science_facts: 'science',
-};
-
-/** คลังสำรองฝั่ง client เดิม (ย้ายมาจาก PvpBattleMode) แยกตามวิชาได้ */
-function buildLocalPvpPool(): PvpQuestion[] {
-  const questions: PvpQuestion[] = [];
-
-  for (const q of OFFLINE_PRACTICE_POOL) {
-    if (typeof q.correctIndex !== 'number') continue;
-    if (!Array.isArray(q.choices) || q.choices.length !== 4) continue;
-    questions.push({
-      id: q.id,
-      subject: q.subject,
-      question: q.question,
-      choices: q.choices as [string, string, string, string],
-      correctIndex: q.correctIndex,
-      explanation: q.explanation,
-    });
-  }
-
-  for (const deck of MATCH_DECKS) {
-    for (const pair of deck.pairs) {
-      const distractors = shuffle(
-        deck.pairs.filter((p) => p.id !== pair.id).map((p) => p.rightText)
-      ).slice(0, 3);
-      if (distractors.length < 3) continue;
-      const choices = shuffle([pair.rightText, ...distractors]) as [
-        string,
-        string,
-        string,
-        string,
-      ];
-      questions.push({
-        id: `pvp-${pair.id}`,
-        subject: DECK_SUBJECT[deck.id] ?? deck.id,
-        question:
-          deck.id === 'english_onet'
-            ? `คำว่า "${pair.leftText}" หมายถึงข้อใด`
-            : `"${pair.leftText}" ตรงกับข้อใด`,
-        choices,
-        correctIndex: choices.indexOf(pair.rightText),
-      });
-    }
-  }
-
-  return questions;
-}
-
-function localFallbackQuestions(subject: PvpSubject, count: number): PvpQuestion[] {
-  const pool = buildLocalPvpPool();
-  if (subject === 'all') return shuffle(pool).slice(0, count);
-  // วิชาที่คลังสำรองมีน้อย (เช่น ภาษาไทย/สังคม มีอย่างละ 1 ข้อ) ให้เติมวิชาอื่น
-  // จนครบจำนวนที่ห้องต้องการ แทนที่จะสร้างห้องไม่ได้
-  const preferred = shuffle(pool.filter((q) => q.subject === subject));
-  const rest = shuffle(pool.filter((q) => q.subject !== subject));
-  return [...preferred, ...rest].slice(0, count);
-}
-
-function isValidPvpQuestion(raw: unknown): raw is PvpQuestion {
-  if (!raw || typeof raw !== 'object') return false;
-  const q = raw as Record<string, unknown>;
-  return (
-    typeof q.id === 'string' &&
-    q.id.length > 0 &&
-    typeof q.subject === 'string' &&
-    typeof q.question === 'string' &&
-    q.question.trim().length > 0 &&
-    Array.isArray(q.choices) &&
-    q.choices.length === 4 &&
-    q.choices.every((c) => typeof c === 'string' && c.trim().length > 0) &&
-    typeof q.correctIndex === 'number' &&
-    Number.isInteger(q.correctIndex) &&
-    q.correctIndex >= 0 &&
-    q.correctIndex <= 3
-  );
-}
-
-/**
- * ขอคำถาม PvP จากคลังหลักบนเซิร์ฟเวอร์ ถ้าพลาดทุกกรณีใช้คลังสำรองในเครื่อง
- * คืน source เพื่อแสดง/บันทึกในเอกสารห้องว่าคำถามชุดนี้มาจากไหน
- */
-export async function fetchPvpQuestions(
-  subject: PvpSubject = 'all',
-  count = 10
-): Promise<{ questions: PvpQuestion[]; source: PvpQuestionSource }> {
-  const safeCount = Math.max(1, Math.min(15, Math.floor(count) || 10));
-  try {
-    const user = firebaseAuth.currentUser;
-    if (!user) throw new Error('PvP questions require a signed-in user');
-    const idToken = await user.getIdToken();
-    const res = await fetch('/api/pvp/questions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'SmartM1Client',
-        Authorization: `Bearer ${idToken}`,
-      },
-      credentials: 'include',
-      body: JSON.stringify({ subject, count: safeCount }),
-    });
-    const data = (await res.json().catch(() => null)) as {
-      ok?: boolean;
-      questions?: unknown;
-    } | null;
-    if (!res.ok || !data?.ok || !Array.isArray(data.questions)) {
-      throw new Error(`PvP question request failed (${res.status})`);
-    }
-    const questions = data.questions.filter(isValidPvpQuestion).slice(0, safeCount);
-    if (questions.length < safeCount) {
-      throw new Error('Server returned fewer PvP questions than requested');
-    }
-    return { questions, source: 'server' };
-  } catch {
-    return { questions: localFallbackQuestions(subject, safeCount), source: 'local' };
-  }
-}
-
 export function pvpSubjectLabel(subject: string | undefined | null): string {
   if (!subject) return 'ทุกวิชา';
   const known = PVP_SUBJECTS.find((s) => s.key === subject);
@@ -189,7 +41,125 @@ export function pvpSubjectLabel(subject: string | undefined | null): string {
   return SUBJECT_MAP[subject as SubjectKey]?.nameTh ?? subject;
 }
 
-/* ==================== สถิติ PvP + กระดานอันดับ (Firestore pvp_stats) ==================== */
+/* ============================ ประเภทข้อมูลตาม contract ============================ */
+
+export type PvpMatchMode = '1v1' | 'tournament' | '2v2' | 'ai';
+export type PvpMatchStatus = 'waiting' | 'playing' | 'finished';
+export type PvpPowerupType = 'fifty' | 'time';
+
+/** เวลาจากเซิร์ฟเวอร์: epoch มิลลิวินาที หรือ ISO string (รองรับทั้งสองแบบ) */
+export type ServerTime = number | string | null;
+
+export interface PvpRosterEntry {
+  uid: string;
+  displayName: string;
+  team?: string;
+}
+
+export interface CreateMatchInput {
+  mode: PvpMatchMode;
+  roomCode?: string;
+  subject: PvpSubject | string;
+  displayName: string;
+  botLevel?: string;
+  roster?: PvpRosterEntry[];
+}
+
+export interface PvpCurrentQuestion {
+  index: number;
+  id: string;
+  subject: string;
+  question: string;
+  choices: string[];
+}
+
+export interface PvpMatchMe {
+  uid: string;
+  displayName: string;
+  team: string | null;
+  score: number;
+  correctCount: number;
+  currentIndex: number;
+  finished: boolean;
+  left: boolean;
+  deadlineAt: ServerTime;
+  fiftyUsed: boolean;
+  timeUsed: boolean;
+  flaggedCount: number;
+}
+
+export interface PvpMatchPlayer {
+  uid: string;
+  displayName: string;
+  team: string | null;
+  isBot: boolean;
+  score: number;
+  correctCount: number;
+  currentIndex: number;
+  finished: boolean;
+  left: boolean;
+}
+
+export interface PvpMatchTeam {
+  team: string;
+  score: number;
+  correctCount: number;
+}
+
+export interface PvpMatchRanking {
+  uid: string;
+  displayName: string;
+  team: string | null;
+  score: number;
+  correctCount: number;
+  rank: number;
+}
+
+export interface PvpMatchResult {
+  rankings: PvpMatchRanking[];
+  winnerUids: string[];
+  winningTeam: string | null;
+}
+
+export interface PvpMatchState {
+  matchId: string;
+  mode: PvpMatchMode;
+  roomCode: string | null;
+  subject: string;
+  status: PvpMatchStatus;
+  hostUid: string;
+  serverNow: ServerTime;
+  startedAt: ServerTime;
+  questionCount: number;
+  perQuestionSec: number;
+  me: PvpMatchMe;
+  currentQuestion: PvpCurrentQuestion | null;
+  players: PvpMatchPlayer[];
+  teams: PvpMatchTeam[];
+  result: PvpMatchResult | null;
+}
+
+export interface CreateMatchResult {
+  matchId: string;
+  state: PvpMatchState;
+}
+
+export interface SubmitAnswerResult {
+  correct: boolean;
+  /** เฉลยที่เซิร์ฟเวอร์เปิดเผยหลังตอบข้อนั้นแล้วเท่านั้น */
+  correctIndex: number;
+  explanation: string | null;
+  pointsAwarded: number;
+  timedOut: boolean;
+  flagged: boolean;
+  state: PvpMatchState;
+}
+
+export interface UsePowerupResult {
+  eliminated?: number[];
+  deadlineAt: ServerTime;
+  state: PvpMatchState;
+}
 
 export interface PvpLeaderboardEntry {
   uid: string;
@@ -201,71 +171,160 @@ export interface PvpLeaderboardEntry {
   points: number;
 }
 
-/**
- * บันทึกผลแข่ง 1 แมตช์ลง pvp_stats/{uid} ของตัวเองแบบ transaction
- * (บวกสะสม wins/losses/draws/matches/points ไม่ทับของเดิม)
- * ถ้ายังไม่ล็อกอินจะไม่บันทึก (rules อนุญาตเฉพาะเจ้าของเอกสาร)
- */
-export async function recordPvpStats(
-  result: 'win' | 'loss' | 'draw',
-  points: number,
-  displayName: string
-): Promise<void> {
-  const uid = firebaseAuth.currentUser?.uid;
-  if (!uid) return;
-  const safePoints = Math.max(0, Math.floor(Number(points) || 0));
-  const ref = doc(firestoreDb, 'pvp_stats', uid);
-  await runTransaction(firestoreDb, async (tx) => {
-    const snap = await tx.get(ref);
-    const prev = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
-    const num = (key: string) =>
-      typeof prev[key] === 'number' && Number.isFinite(prev[key] as number)
-        ? (prev[key] as number)
-        : 0;
-    tx.set(
-      ref,
-      {
-        uid,
-        displayName: (displayName || 'ผู้เล่น').slice(0, 80),
-        wins: num('wins') + (result === 'win' ? 1 : 0),
-        losses: num('losses') + (result === 'loss' ? 1 : 0),
-        draws: num('draws') + (result === 'draw' ? 1 : 0),
-        matches: num('matches') + 1,
-        points: num('points') + safePoints,
-        ...(snap.exists() ? {} : { createdAt: serverTimestamp() }),
-        updatedAt: serverTimestamp(),
+/** แปลงเวลาจากเซิร์ฟเวอร์เป็น epoch มิลลิวินาที (null ถ้าแปลงไม่ได้) */
+export function serverTimeToMillis(value: ServerTime | undefined): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    // กันกรณีเซิร์ฟเวอร์ส่งเป็นวินาที
+    return value > 0 && value < 1e11 ? value * 1000 : value;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed;
+  }
+  return null;
+}
+
+/* ============================ ตัวเรียก API ============================ */
+
+interface ApiErrorBody {
+  ok?: boolean;
+  error?: string | { message?: string; code?: string };
+  message?: string;
+}
+
+function thaiErrorMessage(status: number, body: ApiErrorBody | null): string {
+  const raw =
+    typeof body?.error === 'string'
+      ? body.error
+      : body?.error?.message || body?.message || '';
+  if (raw.trim()) return raw.trim();
+  if (status === 401 || status === 403) {
+    return 'เซสชันหมดอายุหรือบัญชีไม่มีสิทธิ์เล่นโหมดนี้ กรุณาเข้าสู่ระบบใหม่แล้วลองอีกครั้ง';
+  }
+  if (status === 404) return 'ไม่พบแมตช์นี้บนเซิร์ฟเวอร์ อาจถูกปิดไปแล้ว';
+  if (status === 409) return 'สถานะแมตช์เปลี่ยนไปแล้ว กรุณารอสักครู่แล้วลองใหม่';
+  if (status === 429) return 'เรียกใช้ถี่เกินไป กรุณารอสักครู่แล้วลองใหม่';
+  return 'เชื่อมต่อเซิร์ฟเวอร์เกมไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่';
+}
+
+async function pvpApi<T>(
+  path: string,
+  init: { method: 'GET' | 'POST'; body?: unknown }
+): Promise<T> {
+  const user = firebaseAuth.currentUser;
+  if (!user) {
+    throw new Error('โหมดแข่งต้องเข้าสู่ระบบก่อน กรุณาเข้าสู่ระบบแล้วลองอีกครั้ง');
+  }
+  let idToken: string;
+  try {
+    idToken = await user.getIdToken();
+  } catch {
+    throw new Error('ยืนยันตัวตนไม่สำเร็จ กรุณาเข้าสู่ระบบใหม่แล้วลองอีกครั้ง');
+  }
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: init.method,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'SmartM1Client',
+        Authorization: `Bearer ${idToken}`,
       },
-      { merge: true }
-    );
+      credentials: 'include',
+      ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+    });
+  } catch {
+    throw new Error('เชื่อมต่อเซิร์ฟเวอร์เกมไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่');
+  }
+  const data = (await res.json().catch(() => null)) as (ApiErrorBody & T) | null;
+  if (!res.ok || !data || data.ok === false) {
+    throw new Error(thaiErrorMessage(res.status, data));
+  }
+  return data;
+}
+
+const matchPath = (matchId: string, action?: string) =>
+  `/api/pvp/matches/${encodeURIComponent(matchId)}${action ? `/${action}` : ''}`;
+
+/**
+ * สร้างแมตช์บนเซิร์ฟเวอร์
+ * - 1v1: สถานะ waiting รอคู่แข่ง join แล้วเจ้าของห้องกด start
+ * - tournament / 2v2: ต้องส่ง roster ครบ เริ่ม playing ทันที
+ * - ai: playing ทันทีพร้อมบอทตาม botLevel
+ */
+export async function createMatch(input: CreateMatchInput): Promise<CreateMatchResult> {
+  const data = await pvpApi<{ matchId: string; state: PvpMatchState }>('/api/pvp/matches', {
+    method: 'POST',
+    body: input,
+  });
+  return { matchId: data.matchId, state: data.state };
+}
+
+export async function joinMatch(
+  matchId: string,
+  displayName: string
+): Promise<PvpMatchState> {
+  const data = await pvpApi<{ state: PvpMatchState }>(matchPath(matchId, 'join'), {
+    method: 'POST',
+    body: { displayName },
+  });
+  return data.state;
+}
+
+/** เจ้าของห้อง 1v1 กดเริ่มเกม */
+export async function startMatch(matchId: string): Promise<PvpMatchState> {
+  const data = await pvpApi<{ state: PvpMatchState }>(matchPath(matchId, 'start'), {
+    method: 'POST',
+    body: {},
+  });
+  return data.state;
+}
+
+export async function fetchMatchState(matchId: string): Promise<PvpMatchState> {
+  const data = await pvpApi<{ state: PvpMatchState }>(matchPath(matchId, 'state'), {
+    method: 'GET',
+  });
+  return data.state;
+}
+
+/** ส่งคำตอบ choiceIndex -1 = หมดเวลา เซิร์ฟเวอร์เป็นผู้ตรวจและให้คะแนน */
+export async function submitAnswer(
+  matchId: string,
+  questionIndex: number,
+  choiceIndex: number
+): Promise<SubmitAnswerResult> {
+  return pvpApi<SubmitAnswerResult>(matchPath(matchId, 'answer'), {
+    method: 'POST',
+    body: { questionIndex, choiceIndex },
   });
 }
 
-/** กระดานอันดับ PvP เรียงแต้มรวมมากไปน้อย */
-export async function fetchPvpLeaderboard(limitCount = 20): Promise<PvpLeaderboardEntry[]> {
-  const safeLimit = Math.max(1, Math.min(100, Math.floor(limitCount) || 20));
-  const q = query(
-    collection(firestoreDb, 'pvp_stats'),
-    orderBy('points', 'desc'),
-    limit(safeLimit)
-  );
-  const snap = await getDocs(q);
-  return snap.docs.map((d) => {
-    const data = d.data() as Record<string, unknown>;
-    const num = (key: string) =>
-      typeof data[key] === 'number' && Number.isFinite(data[key] as number)
-        ? (data[key] as number)
-        : 0;
-    return {
-      uid: typeof data.uid === 'string' ? data.uid : d.id,
-      displayName:
-        typeof data.displayName === 'string' && data.displayName.trim()
-          ? data.displayName
-          : 'ผู้เล่น',
-      wins: num('wins'),
-      losses: num('losses'),
-      draws: num('draws'),
-      matches: num('matches'),
-      points: num('points'),
-    };
+export async function usePowerup(
+  matchId: string,
+  type: PvpPowerupType
+): Promise<UsePowerupResult> {
+  return pvpApi<UsePowerupResult>(matchPath(matchId, 'powerup'), {
+    method: 'POST',
+    body: { type },
   });
+}
+
+export async function leaveMatch(matchId: string): Promise<PvpMatchState> {
+  const data = await pvpApi<{ state: PvpMatchState }>(matchPath(matchId, 'leave'), {
+    method: 'POST',
+    body: {},
+  });
+  return data.state;
+}
+
+/** กระดานอันดับจากเซิร์ฟเวอร์ (สถิติบันทึกโดยเซิร์ฟเวอร์เท่านั้น) */
+export async function fetchPvpLeaderboard(
+  limitCount = 20
+): Promise<PvpLeaderboardEntry[]> {
+  const data = await pvpApi<{ entries: PvpLeaderboardEntry[] }>('/api/pvp/leaderboard', {
+    method: 'GET',
+  });
+  const entries = Array.isArray(data.entries) ? data.entries : [];
+  const safeLimit = Math.max(1, Math.min(100, Math.floor(limitCount) || 20));
+  return entries.slice(0, safeLimit);
 }
