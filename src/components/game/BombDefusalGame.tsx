@@ -604,9 +604,9 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
         wavesCleared: snapshot.waves,
         speedDefuses: snapshot.speeds,
         activeSec,
-        coinsEarned: totalCoins,
-        xpEarned: snapshot.totalXp,
-        coinBreakdown: breakdown,
+        coinsEarned: 0, // โหมดฝึกซ้อม: ไม่ได้เหรียญ/XP
+        xpEarned: 0,
+        coinBreakdown: [],
       };
       setFinalResult(res);
       setGameState('GAME_OVER');
@@ -827,32 +827,13 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-xs text-slate-500">รางวัลรวม</div>
+              <div className="text-xs text-slate-500">โหมดฝึกซ้อม</div>
               <div className="mt-0.5 font-mono text-sm font-bold text-amber-700 tabular-nums">
-                +{finalResult.coinsEarned} เหรียญ · +{finalResult.xpEarned} XP
+                ไม่ได้เหรียญ/XP
               </div>
             </div>
           </div>
 
-          {/* Itemized Coin Receipt */}
-          {finalResult.coinBreakdown.length > 0 && (
-            <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50/50 p-4">
-              <div className="flex items-center justify-between text-xs font-bold text-amber-900">
-                <span>รายละเอียดการได้รับเหรียญรอบนี้ (บันทึกเข้าบัญชีเหรียญแล้ว)</span>
-                <span className="font-mono tabular-nums">+{finalResult.coinsEarned} เหรียญ</span>
-              </div>
-              <ul className="mt-2.5 divide-y divide-amber-200/60 text-xs">
-                {finalResult.coinBreakdown.map((item, idx) => (
-                  <li key={idx} className="flex items-center justify-between py-1.5 text-slate-700">
-                    <span>{item.label}</span>
-                    <span className="font-mono font-bold text-amber-800 tabular-nums">
-                      +{item.coins} เหรียญ
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
 
           <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
             <button
@@ -904,7 +885,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
             className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700 whitespace-nowrap"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            {attemptedCount > 0 ? 'เก็บเหรียญ & จบรอบ' : 'ออก'}
+            {attemptedCount > 0 ? 'จบรอบฝึกซ้อม' : 'ออก'}
           </button>
 
           <div className="flex flex-wrap items-center gap-4 text-xs tabular-nums">
@@ -922,7 +903,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
             </div>
             <div className="flex items-center gap-1.5 font-mono font-bold text-amber-300">
               <Coins className="h-4 w-4" />
-              +{totalRunCoins} เหรียญ
+              โหมดฝึกซ้อม · ไม่ได้เหรียญ/XP
             </div>
           </div>
         </div>
@@ -939,7 +920,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
               }`}
             >
               <Timer className="h-3.5 w-3.5" />
-              {fuseLeft.toFixed(1)} วิ {fuseLeft >= fuseMax * 0.45 && !feedback ? '· ช่วงโบนัสกู้ไว +6 เหรียญ' : ''}
+              {fuseLeft.toFixed(1)} วิ {fuseLeft >= fuseMax * 0.45 && !feedback ? '· ช่วงกู้ไวสายฟ้า' : ''}
             </span>
           </div>
           <div className="h-3 w-full overflow-hidden rounded-full bg-slate-800">
@@ -974,7 +955,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
               <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/90 via-slate-950/50 to-transparent p-3 text-xs text-white">
                 <div className="font-semibold text-amber-300">{currentBomb.subjectLabel}</div>
                 <div className="text-[11px] text-slate-200">
-                  กู้ครบทุก 5 ลูก รับแจ็กพอต +30 เหรียญ & ฟื้นโล่ +1
+                  กู้ครบทุก 5 ลูก ฟื้นโล่ +1 · โหมดฝึกซ้อมไม่ได้เหรียญ/XP
                 </div>
               </div>
             </div>
@@ -1017,9 +998,9 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
                       }`}
                     >
                       {feedback.outcome === 'defused'
-                        ? `กู้ระเบิดสำเร็จ! +${feedback.coinsDelta} เหรียญ${
+                        ? `กู้ระเบิดสำเร็จ!${
                             feedback.speedBonus ? ' · กู้ไวสายฟ้า!' : ''
-                          }${feedback.waveJackpot ? ' · แจ็กพอตผ่านเวฟ +30!' : ''}`
+                          }${feedback.waveJackpot ? ' · ผ่านเวฟ ฟื้นโล่ +1!' : ''}`
                         : feedback.outcome === 'timeout'
                         ? 'หมดเวลาชนวนระเบิด! เสียโล่ป้องกัน 1 ดวง'
                         : 'ตอบผิด! ระเบิดทำงาน เสียโล่ป้องกัน 1 ดวง'}
@@ -1033,7 +1014,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
                     onClick={handleNextBomb}
                     className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-bold text-white transition-colors hover:bg-slate-800"
                   >
-                    {shields <= 0 ? 'ดูสรุปเหรียญและผลคะแนน' : 'ลุยระเบิดลูกถัดไป (กด Enter)'}
+                    {shields <= 0 ? 'ดูสรุปผลคะแนน' : 'ลุยระเบิดลูกถัดไป (กด Enter)'}
                   </button>
                 </div>
               )}

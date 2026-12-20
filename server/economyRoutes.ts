@@ -265,6 +265,45 @@ export function applySameOpponentDiminishing(
 
 /* ============================ schema ============================ */
 
+export const INFLATION_CLAMP_COIN_CAP = 1000;
+export const INFLATION_CLAMP_XP_CAP = 1500;
+export const INFLATION_CLAMP_KEY = 'inflation_clamp_2026';
+
+/**
+ * One-time remediation of inflated legacy balances (practice-mode client
+ * grants before server economy). Wallets above the caps are clamped once,
+ * with a negative ledger adjustment; afterwards balances may grow past the
+ * caps again through legitimate server rewards. Idempotent via ledger key.
+ */
+export function clampInflatedWallets(db: DatabaseSync, now = Date.now()): number {
+  if (!tableExists(db, 'economy_wallets') || !tableExists(db, 'economy_ledger')) return 0;
+  const rows = db.prepare(
+    `SELECT * FROM economy_wallets
+     WHERE (coins > ? OR xp > ?)
+       AND NOT EXISTS (SELECT 1 FROM economy_ledger l
+                       WHERE l.uid = economy_wallets.uid AND l.idempotency_key = ?)`
+  ).all(INFLATION_CLAMP_COIN_CAP, INFLATION_CLAMP_XP_CAP, INFLATION_CLAMP_KEY) as unknown as WalletRow[];
+  let clamped = 0;
+  for (const w of rows) {
+    const coins = Math.min(w.coins, INFLATION_CLAMP_COIN_CAP);
+    const xp = Math.min(w.xp, INFLATION_CLAMP_XP_CAP);
+    withTxn(db, () => {
+      if (findLedger(db, w.uid, INFLATION_CLAMP_KEY)) return;
+      db.prepare('UPDATE economy_wallets SET coins = ?, xp = ?, updated_at = ? WHERE uid = ?')
+        .run(coins, xp, now, w.uid);
+      insertLedger(db, {
+        uid: w.uid, idempotencyKey: INFLATION_CLAMP_KEY, source: INFLATION_CLAMP_KEY,
+        coinsDelta: coins - w.coins, xpDelta: xp - w.xp,
+        balanceAfter: coins, xpAfter: xp,
+        meta: { reason: 'legacy_practice_inflation', beforeCoins: w.coins, beforeXp: w.xp },
+        dateKey: bangkokDateKey(now), now,
+      });
+      clamped += 1;
+    });
+  }
+  return clamped;
+}
+
 export function ensureEconomySchema(db: DatabaseSync): void {
   db.exec(`
     CREATE TABLE IF NOT EXISTS economy_wallets (
@@ -318,6 +357,7 @@ export function ensureEconomySchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_economy_ledger_uid_ts ON economy_ledger(uid, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_economy_ledger_uid_date_source ON economy_ledger(uid, date_key, source);
   `);
+  clampInflatedWallets(db);
 }
 
 /* ============================ row types / internal access ============================ */
