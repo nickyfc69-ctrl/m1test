@@ -35,6 +35,9 @@ import {
   playPowerUpSound,
   playTowerFloorUp,
   playVictoryFanfare,
+  playMatchStartSound,
+  playPlayerDamageSound,
+  playStreakSound,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
 
@@ -205,6 +208,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
     setIsOfflineRun(wave.offline);
     setQuestions(wave.nextQuestions);
     playPowerUpSound();
+    playMatchStartSound();
     setPhase('PLAYING');
   }, [fetchTowerWave]);
 
@@ -349,6 +353,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         );
       } else {
         playCorrectChime(nextCombo);
+        if (nextCombo >= 3) playStreakSound(nextCombo);
         setBannerText(
           speedCrit
             ? `ตอบไวสายฟ้า (${elapsedSec} วิ)! พิชิตชั้นที่ ${floor} (+${floorCoins} เหรียญ)`
@@ -356,7 +361,7 @@ export const TowerClimbMode: React.FC<TowerClimbModeProps> = ({
         );
       }
     } else {
-      playWrongBuzz();
+      playPlayerDamageSound();
       const nextHearts = Math.max(0, hearts - 1);
       setHearts(nextHearts);
       setBannerText(

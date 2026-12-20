@@ -16,6 +16,9 @@ import {
   playMatchCombo,
   playTickUrgent,
   playVictoryFanfare,
+  playMatchStartSound,
+  playStreakSound,
+  playTimeoutSound,
   playWrongBuzz,
 } from '../../lib/gameSoundFx';
 
@@ -160,6 +163,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
       setWavesCleared(0);
       setBannerNote('แตะการ์ดโจทย์ 1 ใบ แล้วแตะการ์ดคำตอบที่คู่กันให้ไวที่สุด!');
       setFinalResult(null);
+      playMatchStartSound();
       setGameState('PLAYING');
     },
     [clearTimers]
@@ -206,11 +210,12 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
     const interval = window.setInterval(() => {
       setTimeLeft((prev) => {
         if (prev <= 1) {
+          playTimeoutSound();
           window.clearInterval(interval);
           window.setTimeout(() => finishGame(), 0);
           return 0;
         }
-        if (prev <= 8) {
+        if (prev <= 6) {
           playTickUrgent();
         }
         return prev - 1;
@@ -252,6 +257,7 @@ export const MatchBlitzGame: React.FC<MatchBlitzGameProps> = ({
       const nextCombo = combo + 1;
       const pointsGain = 20 + Math.min(nextCombo, 10) * 5;
       playMatchCombo(nextCombo);
+      if (nextCombo >= 3) playStreakSound(nextCombo);
 
       setSelectedUid(null);
       setCombo(nextCombo);

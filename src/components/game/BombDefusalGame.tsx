@@ -19,6 +19,11 @@ import {
   playTickUrgent,
   playVictoryFanfare,
   playWrongBuzz,
+  playDefuseFailSound,
+  playDefuseSuccessSound,
+  playMatchStartSound,
+  playStreakSound,
+  playTimeoutSound,
 } from '../../lib/gameSoundFx';
 
 export type BombDeckKey = 'all' | 'math' | 'science' | 'lang';
@@ -541,6 +546,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
     startedAtMsRef.current = Date.now();
     submittedRef.current = false;
     playPowerUpSound();
+    playMatchStartSound();
     setGameState('PLAYING');
   }, []);
 
@@ -650,9 +656,10 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
         setXpAcc((x) => x + xpGain);
 
         if (isWaveClear) {
-          playVictoryFanfare();
+          playDefuseSuccessSound();
         } else {
           playCorrectChime(nextCombo);
+          if (nextCombo >= 3) playStreakSound(nextCombo);
         }
 
         setFeedback({
@@ -667,7 +674,8 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
         setShields(nextShields);
         setCombo(0);
         setXpAcc((x) => x + 2);
-        playWrongBuzz();
+        if (isTimeout) playTimeoutSound();
+        playDefuseFailSound();
         setFeedback({
           outcome: isTimeout ? 'timeout' : 'wrong',
           coinsDelta: 0,
@@ -686,7 +694,7 @@ export const BombDefusalGame: React.FC<BombDefusalGameProps> = ({
     const id = window.setInterval(() => {
       setFuseLeft((prev) => {
         const next = Math.max(0, Number((prev - 0.1).toFixed(1)));
-        if (next > 0 && next <= 3.0 && Math.abs(next - Math.round(next)) < 0.01) {
+        if (next > 0 && next <= 5.0 && Math.abs(next - Math.round(next)) < 0.01) {
           playTickUrgent();
         }
         if (next <= 0) {

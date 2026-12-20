@@ -50,6 +50,7 @@ import {
   gradeRuleBasedAnswer,
   hasStructuredAnswerValue,
 } from '../lib/ruleAnswerGrader';
+import { playClickSound, playCorrectChime, playWrongBuzz } from '../lib/gameSoundFx';
 import {
   formatCompactQuestionTime,
   formatMinutesSecondsTh,
@@ -947,6 +948,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         currentQuestion.pool === 'OFFLINE_PRACTICE' &&
         typeof currentQuestion.correctIndex === 'number';
       const localCorrect = isOfflinePractice ? choiceIdx === currentQuestion.correctIndex : null;
+      // เสียงประกอบ: โหมดสอบจริงใช้เสียงคลิกเบา ๆ เท่านั้น (ไม่รั่วเฉลย) โหมดฝึกเฉลยทันทีมีเสียงถูก/ผิด ปิดได้จากปุ่มเสียงในลานเกม
+      if (localCorrect === true) playCorrectChime(1);
+      else if (localCorrect === false) playWrongBuzz();
+      else playClickSound();
 
       const nextRevealed =
         isOfflinePractice && typeof currentQuestion.correctIndex === 'number'
