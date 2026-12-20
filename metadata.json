@@ -1,0 +1,8 @@
+{
+  "name": "SMART M.1 EXAM MASTER V2.0",
+  "description": "SMART M.1 EXAM MASTER V3.1.0 ระบบเตรียมสอบเข้า ม.1 อัจฉริยะ ครบ 6 วิชา พร้อมระบบตรวจข้อสอบฝั่งเซิร์ฟเวอร์ จับเวลารายข้อ วิเคราะห์จุดอ่อนและหลักฐานความเข้าใจ แดชบอร์ดผู้ปกครองและรายงาน PDF ยืนยันตัวตน Firebase Auth & Cloud Firestore และซิงก์ Google Drive & Google Sheets",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

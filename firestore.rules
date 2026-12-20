@@ -1,0 +1,534 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== GLOBAL PRIMITIVES ====================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    // Verified deployment owner (checks BOTH email AND email_verified == true)
+    function isDeploymentOwner() {
+      return isEmailVerified() && request.auth.token.email == 'immb251@gmail.com';
+    }
+
+    function isBootstrapLocked() {
+      return exists(/databases/$(database)/documents/system_config/bootstrap);
+    }
+
+    // Trusted RBAC checks via /admins/{uid} (never trusts client claims or user profile role)
+    function isAdmin() {
+      return isEmailVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'ACTIVE';
+    }
+
+    function isSuperAdmin() {
+      return isEmailVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'ACTIVE' &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'SUPER_ADMIN';
+    }
+
+    function isActiveUser() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status == 'ACTIVE' &&
+        (isEmailVerified() || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['STUDENT', 'PARENT']);
+    }
+
+    function isActiveParent() {
+      return isActiveUser() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'PARENT';
+    }
+
+    function isActiveStudent() {
+      return isActiveUser() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'STUDENT';
+    }
+
+    function isActiveLinkedParent(studentUid) {
+      return isActiveParent() &&
+        exists(/databases/$(database)/documents/parent_links/$(request.auth.uid + '_' + studentUid)) &&
+        get(/databases/$(database)/documents/parent_links/$(request.auth.uid + '_' + studentUid)).data.status == 'ACTIVE';
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+    function isValidBootstrap(data) {
+      return data.keys().hasAll(['initialized', 'superAdminUid', 'lockedAt']) &&
+        data.keys().hasOnly(['initialized', 'superAdminUid', 'lockedAt']) &&
+        data.initialized == true &&
+        isValidId(data.superAdminUid) &&
+        data.superAdminUid == request.auth.uid &&
+        data.lockedAt == request.time;
+    }
+
+    function isValidAdminRecord(data, uid) {
+      return data.keys().hasAll(['uid', 'role', 'status', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'status', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.role in ['ADMIN', 'SUPER_ADMIN'] &&
+        data.status in ['ACTIVE', 'SUSPENDED'] &&
+        isValidId(data.grantedBy) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserAccount(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'username', 'email', 'displayName', 'role', 'status',
+          'authProvider', 'emailVerified', 'parentalConsentAccepted',
+          'createdAt', 'updatedAt', 'lastLoginAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'email', 'displayName', 'role', 'status',
+          'authProvider', 'emailVerified', 'parentalConsentAccepted', 'parentalConsentAt',
+          'createdAt', 'updatedAt', 'lastLoginAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.username is string && data.username.size() >= 3 && data.username.size() <= 40 &&
+        data.username.matches('^[a-z0-9._\\-]+$') &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.role in ['STUDENT', 'PARENT', 'ADMIN', 'SUPER_ADMIN'] &&
+        data.status in ['ACTIVE', 'SUSPENDED', 'PENDING_APPROVAL'] &&
+        data.authProvider in ['google', 'password'] &&
+        data.emailVerified is bool &&
+        data.parentalConsentAccepted is bool &&
+        (!('parentalConsentAt' in data) || (data.parentalConsentAt is string && data.parentalConsentAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        data.lastLoginAt is timestamp;
+    }
+
+    function isValidStudentState(data, studentUid) {
+      return data.keys().hasAll([
+          'ownerUid', 'profile', 'activeSessions', 'wrongBook',
+          'dailyPretest', 'studyPlan', 'targetSchools', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'profile', 'activeSessions', 'wrongBook',
+          'dailyPretest', 'studyPlan', 'targetSchools', 'legacyClaimedAt',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == studentUid &&
+        data.profile is map &&
+        data.activeSessions is list && data.activeSessions.size() <= 20 &&
+        (data.activeSessions.size() == 0 || data.activeSessions[0] is map) &&
+        data.wrongBook is map &&
+        data.dailyPretest is map &&
+        data.studyPlan is map &&
+        data.targetSchools is list && data.targetSchools.size() <= 30 &&
+        (data.targetSchools.size() == 0 || data.targetSchools[0] is map) &&
+        (!('legacyClaimedAt' in data) || (data.legacyClaimedAt is string && data.legacyClaimedAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExamHistoryItem(data, sessionId, studentUid) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'mode', 'title', 'subjectFilter',
+          'score', 'totalQuestions', 'accuracy', 'elapsedSec',
+          'completedAt', 'sessionData', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'mode', 'title', 'subjectFilter',
+          'score', 'totalQuestions', 'accuracy', 'elapsedSec',
+          'completedAt', 'sessionData', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == sessionId &&
+        isValidId(data.ownerUid) &&
+        data.ownerUid == studentUid &&
+        data.mode is string && data.mode.size() >= 1 && data.mode.size() <= 32 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.subjectFilter is string && data.subjectFilter.size() >= 1 && data.subjectFilter.size() <= 32 &&
+        data.score is number && data.score >= 0 &&
+        data.totalQuestions is number && data.totalQuestions >= 0 &&
+        data.accuracy is number && data.accuracy >= 0 && data.accuracy <= 100 &&
+        data.elapsedSec is number && data.elapsedSec >= 0 &&
+        data.completedAt is string && data.completedAt.size() <= 64 &&
+        data.sessionData is map &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidParentInvite(data, codeHash) {
+      return data.keys().hasAll([
+          'codeHash', 'studentUid', 'studentName', 'studentUsername',
+          'status', 'expiresAt', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'codeHash', 'studentUid', 'studentName', 'studentUsername',
+          'status', 'expiresAt', 'usedByParentUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.codeHash) &&
+        data.codeHash == codeHash &&
+        isValidId(data.studentUid) &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 80 &&
+        data.studentUsername is string && data.studentUsername.size() >= 3 && data.studentUsername.size() <= 40 &&
+        data.status in ['OPEN', 'USED'] &&
+        data.expiresAt is timestamp &&
+        (!('usedByParentUid' in data) || isValidId(data.usedByParentUid)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidParentLink(data, linkId) {
+      return data.keys().hasAll([
+          'linkId', 'parentUid', 'parentName', 'parentEmail',
+          'studentUid', 'studentName', 'studentUsername',
+          'inviteCodeHash', 'status', 'linkedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'linkId', 'parentUid', 'parentName', 'parentEmail',
+          'studentUid', 'studentName', 'studentUsername',
+          'inviteCodeHash', 'status', 'linkedAt', 'updatedAt'
+        ]) &&
+        isValidId(data.linkId) &&
+        data.linkId == linkId &&
+        isValidId(data.parentUid) &&
+        isValidId(data.studentUid) &&
+        data.linkId == (data.parentUid + '_' + data.studentUid) &&
+        data.parentName is string && data.parentName.size() >= 1 && data.parentName.size() <= 80 &&
+        data.parentEmail is string && data.parentEmail.size() >= 5 && data.parentEmail.size() <= 160 &&
+        data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 80 &&
+        data.studentUsername is string && data.studentUsername.size() >= 3 && data.studentUsername.size() <= 40 &&
+        isValidId(data.inviteCodeHash) &&
+        data.status in ['ACTIVE', 'REVOKED'] &&
+        data.linkedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSharedQuestion(data, questionId) {
+      return data.keys().hasAll([
+          'id', 'code', 'reviewStatus', 'subject', 'difficulty',
+          'questionData', 'createdByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'code', 'reviewStatus', 'subject', 'difficulty',
+          'questionData', 'createdByUid', 'approvedByUid', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == questionId &&
+        data.code is string && data.code.size() >= 1 && data.code.size() <= 64 &&
+        data.reviewStatus in ['approved', 'pending_review', 'rejected'] &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 32 &&
+        data.difficulty is string && data.difficulty.size() >= 1 && data.difficulty.size() <= 32 &&
+        data.questionData is map &&
+        isValidId(data.createdByUid) &&
+        (!('approvedByUid' in data) || isValidId(data.approvedByUid)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'actorUid', 'actorRole', 'eventType', 'status', 'detail', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'actorUid', 'actorRole', 'eventType', 'targetId', 'status', 'detail', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.id == logId &&
+        isValidId(data.actorUid) &&
+        data.actorUid == request.auth.uid &&
+        data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 32 &&
+        data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 64 &&
+        (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128)) &&
+        data.status in ['SUCCESS', 'FAILURE', 'BLOCKED'] &&
+        data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 500 &&
+        data.createdAt == request.time;
+    }
+
+    function isValidMigrationBackup(data, backupId) {
+      return data.keys().hasAll(['id', 'source', 'createdByUid', 'checksum', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'source', 'createdByUid', 'checksum', 'summary', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == backupId &&
+        data.source is string && data.source.size() >= 1 && data.source.size() <= 64 &&
+        isValidId(data.createdByUid) &&
+        data.createdByUid == request.auth.uid &&
+        data.checksum is string && data.checksum.size() >= 8 && data.checksum.size() <= 128 &&
+        data.summary is map &&
+        data.createdAt == request.time;
+    }
+
+    // ==================== COLLECTION RULES ====================
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    // One-time permanent SUPER_ADMIN bootstrap lock
+    match /system_config/{configId} {
+      allow get: if isSignedIn() && configId == 'bootstrap';
+      allow list: if false;
+      allow create: if configId == 'bootstrap' &&
+        isDeploymentOwner() &&
+        !isBootstrapLocked() &&
+        isValidBootstrap(incoming()) &&
+        existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid));
+      allow update, delete: if false;
+    }
+
+    // Trusted RBAC Admin Registry
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) &&
+        isValidAdminRecord(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isDeploymentOwner() && !isBootstrapLocked() && uid == request.auth.uid && incoming().role == 'SUPER_ADMIN' && incoming().status == 'ACTIVE' && incoming().grantedBy == request.auth.uid && existsAfter(/databases/$(database)/documents/system_config/bootstrap)) ||
+          (isSuperAdmin() && incoming().grantedBy == request.auth.uid)
+        );
+      allow update: if isValidId(uid) &&
+        isValidAdminRecord(incoming(), uid) &&
+        isSuperAdmin() &&
+        uid != request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'grantedBy', 'updatedAt']);
+      allow delete: if isValidId(uid) && isSuperAdmin() && uid != request.auth.uid;
+    }
+
+    // User Profiles (Strict PII Isolation)
+    match /users/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) &&
+        isSignedIn() &&
+        isValidUserAccount(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().lastLoginAt == request.time &&
+        (
+          // Standard verified self-registration: STUDENT or PARENT only -> ACTIVE immediately
+          (isOwner(uid) && isEmailVerified() && incoming().role in ['STUDENT', 'PARENT'] && incoming().status == 'ACTIVE' && incoming().emailVerified == true && incoming().parentalConsentAccepted == true) ||
+          // Unverified email/password self-registration: STUDENT or PARENT only -> PENDING_APPROVAL (requires Admin approval or later email verification)
+          (isOwner(uid) && !isEmailVerified() && incoming().role in ['STUDENT', 'PARENT'] && incoming().status == 'PENDING_APPROVAL' && incoming().emailVerified == false && incoming().parentalConsentAccepted == true) ||
+          // One-time deployment owner SUPER_ADMIN bootstrap
+          (isOwner(uid) && isDeploymentOwner() && !isBootstrapLocked() && incoming().role == 'SUPER_ADMIN' && incoming().status == 'ACTIVE' && existsAfter(/databases/$(database)/documents/system_config/bootstrap)) ||
+          // Admin-initiated migration/provisioning
+          isSuperAdmin()
+        );
+      allow update: if isValidId(uid) &&
+        isSignedIn() &&
+        isValidUserAccount(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: SUPER_ADMIN can update role, status, displayName, emailVerified
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'displayName', 'emailVerified', 'updatedAt'])) ||
+          // Tier 2: ADMIN can approve/suspend/activate or update displayName on non-admin accounts (role remains immutable)
+          (isAdmin() && existing().role in ['STUDENT', 'PARENT'] && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'updatedAt'])) ||
+          // Tier 3A: Owner verifies their email -> auto-activates PENDING_APPROVAL account
+          (isOwner(uid) && isEmailVerified() && existing().status == 'PENDING_APPROVAL' && incoming().status == 'ACTIVE' && incoming().emailVerified == true && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'displayName', 'emailVerified', 'lastLoginAt', 'updatedAt'])) ||
+          // Tier 3B: Active account owner can update own non-privileged profile fields only
+          (isOwner(uid) && existing().status == 'ACTIVE' && (isEmailVerified() || existing().role in ['STUDENT', 'PARENT']) && incoming().role == existing().role && incoming().status == existing().status && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'emailVerified', 'lastLoginAt', 'updatedAt']))
+        );
+      // Prevent SUSPENDED or PENDING_APPROVAL users from deleting and re-creating their own account to bypass controls
+      allow delete: if isValidId(uid) && (
+        (isOwner(uid) && isActiveUser()) ||
+        isSuperAdmin()
+      );
+    }
+
+    // Student Learning State (Active Owner + Verified Active Linked Parent + Admin)
+    match /student_states/{studentUid} {
+      allow get: if isValidId(studentUid) && ((isOwner(studentUid) && isActiveUser()) || isActiveLinkedParent(studentUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(studentUid) &&
+        isSignedIn() &&
+        isValidStudentState(incoming(), studentUid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (isOwner(studentUid) && (isActiveUser() || (isEmailVerified() && !exists(/databases/$(database)/documents/users/$(studentUid))))) ||
+          isAdmin()
+        );
+      allow update: if isValidId(studentUid) &&
+        isSignedIn() &&
+        isValidStudentState(incoming(), studentUid) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Active Student owner or Admin updates full learning state
+          (((isOwner(studentUid) && isActiveUser()) || isAdmin()) && incoming().diff(existing()).affectedKeys().hasOnly(['profile', 'activeSessions', 'wrongBook', 'dailyPretest', 'studyPlan', 'targetSchools', 'legacyClaimedAt', 'updatedAt'])) ||
+          // Verified Active Linked Parent updates ONLY study goals and schedule
+          (isActiveLinkedParent(studentUid) && incoming().diff(existing()).affectedKeys().hasOnly(['profile', 'studyPlan', 'updatedAt']))
+        );
+      allow delete: if isValidId(studentUid) && ((isOwner(studentUid) && isActiveUser()) || isSuperAdmin());
+
+      // Exam History Subcollection (Master Gate checks parent student_states/{studentUid})
+      match /exam_history/{sessionId} {
+        allow get: if isValidId(studentUid) && isValidId(sessionId) &&
+          exists(/databases/$(database)/documents/student_states/$(studentUid)) &&
+          ((isOwner(studentUid) && isActiveUser()) || isActiveLinkedParent(studentUid) || isAdmin());
+        allow list: if isValidId(studentUid) &&
+          exists(/databases/$(database)/documents/student_states/$(studentUid)) &&
+          resource.data.ownerUid == studentUid &&
+          ((isOwner(studentUid) && isActiveUser()) || isActiveLinkedParent(studentUid) || isAdmin());
+        allow create: if isValidId(studentUid) && isValidId(sessionId) &&
+          isSignedIn() &&
+          isValidExamHistoryItem(incoming(), sessionId, studentUid) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/student_states/$(studentUid)) &&
+          ((isOwner(studentUid) && isActiveUser()) || isAdmin());
+        allow update: if false;
+        allow delete: if isValidId(studentUid) && isValidId(sessionId) &&
+          ((isOwner(studentUid) && isActiveUser()) || isSuperAdmin());
+      }
+    }
+
+    // Single-Use Expiring Parent Invite Codes
+    match /parent_invites/{codeHash} {
+      allow get: if isValidId(codeHash) && (isActiveParent() || isAdmin() || (resource != null && isActiveStudent() && existing().studentUid == request.auth.uid));
+      allow list: if (isActiveStudent() && resource.data.studentUid == request.auth.uid) || isAdmin();
+      allow create: if isValidId(codeHash) &&
+        isActiveStudent() &&
+        isValidParentInvite(incoming(), codeHash) &&
+        incoming().studentUid == request.auth.uid &&
+        incoming().status == 'OPEN' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().expiresAt > request.time &&
+        !('usedByParentUid' in incoming());
+      allow update: if isValidId(codeHash) &&
+        isActiveParent() &&
+        isValidParentInvite(incoming(), codeHash) &&
+        existing().status == 'OPEN' &&
+        existing().expiresAt > request.time &&
+        incoming().status == 'USED' &&
+        incoming().usedByParentUid == request.auth.uid &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().codeHash == existing().codeHash &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().expiresAt == existing().expiresAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedByParentUid', 'updatedAt']) &&
+        existsAfter(/databases/$(database)/documents/parent_links/$(request.auth.uid + '_' + existing().studentUid));
+      allow delete: if isValidId(codeHash) && ((isActiveStudent() && existing().studentUid == request.auth.uid) || isAdmin());
+    }
+
+    // Verified Parent-Student Links (Strict Role Separation: ONLY Active PARENT may create/re-link)
+    match /parent_links/{linkId} {
+      allow get: if isValidId(linkId) && (
+        isAdmin() ||
+        (isActiveUser() && resource != null && (existing().parentUid == request.auth.uid || existing().studentUid == request.auth.uid)) ||
+        (isActiveParent() && resource == null && linkId.size() > request.auth.uid.size() && linkId[0:request.auth.uid.size() + 1] == request.auth.uid + '_')
+      );
+      allow list: if isAdmin() || (
+        isActiveUser() &&
+        (resource.data.parentUid == request.auth.uid || resource.data.studentUid == request.auth.uid)
+      );
+      allow create: if isValidId(linkId) &&
+        isActiveParent() &&
+        isValidParentLink(incoming(), linkId) &&
+        incoming().parentUid == request.auth.uid &&
+        incoming().status == 'ACTIVE' &&
+        incoming().linkedAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/parent_invites/$(incoming().inviteCodeHash)) &&
+        get(/databases/$(database)/documents/parent_invites/$(incoming().inviteCodeHash)).data.status == 'OPEN' &&
+        get(/databases/$(database)/documents/parent_invites/$(incoming().inviteCodeHash)).data.studentUid == incoming().studentUid &&
+        get(/databases/$(database)/documents/parent_invites/$(incoming().inviteCodeHash)).data.expiresAt > request.time;
+      allow update: if isValidId(linkId) &&
+        isSignedIn() &&
+        isValidParentLink(incoming(), linkId) &&
+        incoming().linkId == existing().linkId &&
+        incoming().parentUid == existing().parentUid &&
+        incoming().studentUid == existing().studentUid &&
+        incoming().linkedAt == existing().linkedAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Revocation by active linked parent or student
+          (isActiveUser() && (existing().parentUid == request.auth.uid || existing().studentUid == request.auth.uid) &&
+            existing().status == 'ACTIVE' &&
+            incoming().status == 'REVOKED' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          // Re-linking a previously revoked link with a fresh OPEN single-use invite (Active PARENT only)
+          (isActiveParent() && existing().parentUid == request.auth.uid &&
+            existing().status == 'REVOKED' &&
+            incoming().status == 'ACTIVE' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'inviteCodeHash', 'updatedAt']) &&
+            exists(/databases/$(database)/documents/parent_invites/$(incoming().inviteCodeHash)) &&
+            get(/databases/$(database)/documents/parent_invites/$(incoming().inviteCodeHash)).data.status == 'OPEN' &&
+            get(/databases/$(database)/documents/parent_invites/$(incoming().inviteCodeHash)).data.studentUid == existing().studentUid &&
+            get(/databases/$(database)/documents/parent_invites/$(incoming().inviteCodeHash)).data.expiresAt > request.time) ||
+          // Admin override
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(linkId) && isSuperAdmin();
+    }
+
+    // Admin-Managed Shared Question Bank Expansion
+    match /shared_questions/{questionId} {
+      allow get: if isValidId(questionId) && ((isActiveUser() && existing().reviewStatus == 'approved') || isAdmin());
+      allow list: if (isActiveUser() && resource.data.reviewStatus == 'approved') || isAdmin();
+      allow create: if isValidId(questionId) &&
+        isAdmin() &&
+        isValidSharedQuestion(incoming(), questionId) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(questionId) &&
+        isAdmin() &&
+        isValidSharedQuestion(incoming(), questionId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['reviewStatus', 'approvedByUid', 'questionData', 'updatedAt']);
+      allow delete: if isValidId(questionId) && isAdmin();
+    }
+
+    // Immutable Security Audit Logs
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isActiveUser() && isValidAuditLog(incoming(), logId);
+      allow update, delete: if false;
+    }
+
+    // Immutable Pre-Migration Backups
+    match /migration_backups/{backupId} {
+      allow get: if isValidId(backupId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(backupId) && isAdmin() && isValidMigrationBackup(incoming(), backupId);
+      allow update, delete: if false;
+    }
+  }
+}

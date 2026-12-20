@@ -1,0 +1,239 @@
+{
+  "entities": {
+    "BootstrapSentinel": {
+      "title": "BootstrapSentinel",
+      "description": "One-time immutable sentinel locking first SUPER_ADMIN provisioning permanently after initial claim.",
+      "type": "object",
+      "properties": {
+        "initialized": { "type": "boolean" },
+        "superAdminUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["initialized", "superAdminUid", "lockedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted server-enforced RBAC record for ADMIN and SUPER_ADMIN users.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["ADMIN", "SUPER_ADMIN"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "status", "grantedBy", "createdAt", "updatedAt"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private user account profile containing PII, strictly restricted to owner or verified admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._\\-]+$" },
+        "email": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["STUDENT", "PARENT", "ADMIN", "SUPER_ADMIN"] },
+        "status": { "type": "string", "enum": ["ACTIVE", "SUSPENDED", "PENDING_APPROVAL"] },
+        "authProvider": { "type": "string", "enum": ["google", "password"] },
+        "emailVerified": { "type": "boolean" },
+        "parentalConsentAccepted": { "type": "boolean" },
+        "parentalConsentAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "email",
+        "displayName",
+        "role",
+        "status",
+        "authProvider",
+        "emailVerified",
+        "parentalConsentAccepted",
+        "createdAt",
+        "updatedAt",
+        "lastLoginAt"
+      ]
+    },
+    "StudentState": {
+      "title": "StudentState",
+      "description": "Isolated per-student learning state including profile, active sessions, wrong book, daily pretest, 90-day study plan, and target schools.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "profile": { "type": "object" },
+        "activeSessions": { "type": "array" },
+        "wrongBook": { "type": "object" },
+        "dailyPretest": { "type": "object" },
+        "studyPlan": { "type": "object" },
+        "targetSchools": { "type": "array" },
+        "legacyClaimedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "profile", "activeSessions", "wrongBook", "dailyPretest", "studyPlan", "targetSchools", "createdAt", "updatedAt"]
+    },
+    "ExamHistoryItem": {
+      "title": "ExamHistoryItem",
+      "description": "Completed examination record stored in bounded subcollection under student_states.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "maxLength": 200 },
+        "subjectFilter": { "type": "string", "maxLength": 32 },
+        "score": { "type": "number" },
+        "totalQuestions": { "type": "number" },
+        "accuracy": { "type": "number" },
+        "elapsedSec": { "type": "number" },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "sessionData": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "mode", "title", "subjectFilter", "score", "totalQuestions", "accuracy", "elapsedSec", "completedAt", "sessionData", "createdAt"]
+    },
+    "ParentInvite": {
+      "title": "ParentInvite",
+      "description": "Single-use expiring parent invitation code keyed by SHA-256 hash of code.",
+      "type": "object",
+      "properties": {
+        "codeHash": { "type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "studentUsername": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["OPEN", "USED"] },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "usedByParentUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["codeHash", "studentUid", "studentName", "studentUsername", "status", "expiresAt", "createdAt", "updatedAt"]
+    },
+    "ParentStudentLink": {
+      "title": "ParentStudentLink",
+      "description": "Verified parent-to-student link keyed deterministically as parentUid_studentUid.",
+      "type": "object",
+      "properties": {
+        "linkId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "parentEmail": { "type": "string", "minLength": 5, "maxLength": 160 },
+        "studentUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "studentUsername": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "inviteCodeHash": { "type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] },
+        "linkedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "linkId",
+        "parentUid",
+        "parentName",
+        "parentEmail",
+        "studentUid",
+        "studentName",
+        "studentUsername",
+        "inviteCodeHash",
+        "status",
+        "linkedAt",
+        "updatedAt"
+      ]
+    },
+    "SharedQuestion": {
+      "title": "SharedQuestion",
+      "description": "Admin-managed question bank expansion record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "reviewStatus": { "type": "string", "enum": ["approved", "pending_review", "rejected"] },
+        "subject": { "type": "string", "maxLength": 32 },
+        "difficulty": { "type": "string", "maxLength": 32 },
+        "questionData": { "type": "object" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "code", "reviewStatus", "subject", "difficulty", "questionData", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security and authentication audit trail readable by admins only.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorRole": { "type": "string", "maxLength": 32 },
+        "eventType": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["SUCCESS", "FAILURE", "BLOCKED"] },
+        "detail": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorUid", "actorRole", "eventType", "status", "detail", "createdAt"]
+    },
+    "MigrationBackup": {
+      "title": "MigrationBackup",
+      "description": "Immutable admin migration and legacy claim backup record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "source": { "type": "string", "maxLength": 64 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "checksum": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "source", "createdByUid", "checksum", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/system_config/{configId}": {
+      "schema": { "$ref": "#/entities/BootstrapSentinel" },
+      "description": "Stores permanent bootstrap lock sentinel at /system_config/bootstrap."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted server-enforced RBAC records for ADMIN and SUPER_ADMIN accounts."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user account profiles isolated to owner and admins."
+    },
+    "/student_states/{studentUid}": {
+      "schema": { "$ref": "#/entities/StudentState" },
+      "description": "Isolated per-student learning state accessible by student owner, active linked parent, or admin."
+    },
+    "/student_states/{studentUid}/exam_history/{sessionId}": {
+      "schema": { "$ref": "#/entities/ExamHistoryItem" },
+      "description": "Completed exam sessions stored in subcollection for scalability and quota efficiency."
+    },
+    "/parent_invites/{codeHash}": {
+      "schema": { "$ref": "#/entities/ParentInvite" },
+      "description": "Single-use expiring parent invitation codes keyed by SHA-256 hash."
+    },
+    "/parent_links/{linkId}": {
+      "schema": { "$ref": "#/entities/ParentStudentLink" },
+      "description": "Verified parent-student relationships keyed as parentUid_studentUid."
+    },
+    "/shared_questions/{questionId}": {
+      "schema": { "$ref": "#/entities/SharedQuestion" },
+      "description": "Admin-managed question bank expansion records."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable security audit logs."
+    },
+    "/migration_backups/{backupId}": {
+      "schema": { "$ref": "#/entities/MigrationBackup" },
+      "description": "Immutable pre-migration backup metadata records."
+    }
+  }
+}
