@@ -90,8 +90,7 @@ const GEMINI_MODELS: string[] = Array.from(
   new Set(
     [
       (process.env.GEMINI_MODEL || '').trim() || 'gemini-4-hydrogen',
-      'gemini-2.5-flash',
-      'gemini-2.5-flash-lite',
+      'gemini-3.5-flash-lite',
     ].filter(Boolean)
   )
 );
@@ -99,9 +98,9 @@ const GEMINI_MODELS: string[] = Array.from(
 function isTransientGeminiError(err: unknown): boolean {
   const e = err as { status?: number; statusCode?: number; code?: number; message?: string };
   const code = e?.status ?? e?.statusCode ?? e?.code;
-  if (typeof code === 'number' && [429, 500, 502, 503, 504].includes(code)) return true;
+  if (typeof code === 'number' && [404, 429, 500, 502, 503, 504].includes(code)) return true;
   const msg = String(e?.message || err || '');
-  return /UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|try again later|\"code\":\s*(429|500|502|503|504)/i.test(msg);
+  return /UNAVAILABLE|RESOURCE_EXHAUSTED|NOT_FOUND|no longer available|high demand|overloaded|try again later|\"code\":\s*(404|429|500|502|503|504)/i.test(msg);
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
