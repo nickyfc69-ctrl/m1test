@@ -117,10 +117,11 @@ const ALLOWED_ILLUSTRATIONS_BY_SUBJECT: Record<SubjectKey, Set<IllustrationType>
     'human_body',
     'chart_table',
     'geometry',
+    'map_timeline',
   ]),
-  english: new Set(['none', 'english_scene', 'chart_table']),
+  english: new Set(['none', 'english_scene', 'chart_table', 'map_timeline']),
   thai: new Set(['none', 'thai_reading', 'chart_table']),
-  social: new Set(['none', 'map_timeline', 'chart_table']),
+  social: new Set(['none', 'map_timeline', 'chart_table', 'science_experiment']),
   aptitude: new Set([
     'none',
     'aptitude_pattern',

@@ -10,6 +10,8 @@
 import crypto from 'node:crypto';
 import type { Request, RequestHandler, Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
+import { awardPvpMatchRewards, consumeMatchPowerup } from './economyRoutes.ts';
+import type { AiBotLevel } from './economyRoutes.ts';
 
 export interface PvpPrincipal {
   id: string;
@@ -134,6 +136,55 @@ interface MatchQuestion {
   choices: [string, string, string, string];
   correctIndex: number;
   explanation: string;
+  /** Illustration shown with the question; never carries answer fields. */
+  illustration_type: string;
+  illustration_data: Record<string, unknown> | null;
+}
+
+const PVP_ILLUSTRATION_TYPES = new Set([
+  'geometry',
+  'bar_model',
+  'fraction_number_line',
+  'science_experiment',
+  'circuit',
+  'human_body',
+  'chart_table',
+  'map_timeline',
+  'english_scene',
+  'thai_reading',
+  'aptitude_pattern',
+]);
+
+/**
+ * Parse stored illustration_data_json for the client payload. Returns null
+ * for anything that is not a plain JSON object, and recursively strips
+ * answer-bearing keys so a malformed/admin-entered illustration can never
+ * smuggle correctIndex / explanation / solution data to the client.
+ */
+export function sanitizePvpIllustrationData(
+  raw: string | null | undefined
+): Record<string, unknown> | null {
+  if (!raw || raw.length > 20000) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const strip = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(strip);
+    if (value && typeof value === 'object') {
+      const out: Record<string, unknown> = {};
+      for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+        if (/correct|answer|explanation|solution|accepted/i.test(key)) continue;
+        out[key] = strip(v);
+      }
+      return out;
+    }
+    return value;
+  };
+  return strip(parsed) as Record<string, unknown>;
 }
 
 interface MatchRow {
@@ -293,14 +344,14 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
     }
   };
 
-  /** Same filters as the retired POST /pvp/questions snapshot endpoint. No local fallback. */
+  /**
+   * Same filters as the retired POST /pvp/questions snapshot endpoint, except
+   * illustrated questions are now included: their illustration_type/data ride
+   * along in the snapshot and are sent with the current question only.
+   * No local fallback.
+   */
   const pickQuestions = (subject: string): MatchQuestion[] => {
-    const conditions = [
-      'active = 1',
-      "qc_status != 'REJECTED'",
-      "question_type = 'mcq'",
-      "(illustration_type IS NULL OR illustration_type = 'none' OR illustration_type = '')",
-    ];
+    const conditions = ['active = 1', "qc_status != 'REJECTED'", "question_type = 'mcq'"];
     const binds: Array<string | number> = [];
     if (subject !== 'all') {
       conditions.push('subject = ?');
@@ -309,7 +360,8 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
     binds.push(PVP_QUESTION_COUNT * 8);
     const rows = db
       .prepare(
-        `SELECT id, subject, question_text, choices_json, correct_index, explanation
+        `SELECT id, subject, question_text, choices_json, correct_index, explanation,
+                illustration_type, illustration_data_json
          FROM protected_questions
          WHERE ${conditions.join(' AND ')}
          ORDER BY RANDOM()
@@ -322,6 +374,8 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
       choices_json: string;
       correct_index: number;
       explanation: string;
+      illustration_type: string | null;
+      illustration_data_json: string | null;
     }>;
 
     const questions: MatchQuestion[] = [];
@@ -344,6 +398,17 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
       ) {
         continue;
       }
+      const rawType = (row.illustration_type ?? 'none').trim() || 'none';
+      // Unknown illustration type: skip rather than serve the question bare.
+      if (rawType !== 'none' && !PVP_ILLUSTRATION_TYPES.has(rawType)) continue;
+      const illustrationType = rawType;
+      const illustrationData =
+        illustrationType === 'none'
+          ? null
+          : sanitizePvpIllustrationData(row.illustration_data_json);
+      // A question that declares an illustration but has no usable data is
+      // skipped rather than served without its required picture/table.
+      if (illustrationType !== 'none' && !illustrationData) continue;
       questions.push({
         id: row.id,
         subject: row.subject,
@@ -351,6 +416,8 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
         choices: choices as [string, string, string, string],
         correctIndex: row.correct_index,
         explanation: row.explanation ?? '',
+        illustration_type: illustrationType,
+        illustration_data: illustrationData,
       });
     }
     return questions;
@@ -535,6 +602,39 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
       "UPDATE pvp_matches SET status = 'finished', finished_at = ? WHERE id = ? AND status != 'finished'"
     ).run(now, match.id);
     recordStats(match, players, result, now);
+    // Server economy rewards (anti-farming caps/diminishing inside). Never
+    // let an economy failure break match finalization; grants are idempotent
+    // per match+uid so a later retry cannot double-pay.
+    try {
+      const rankByUid = new Map(result.rankings.map((r) => [r.uid, r.rank]));
+      awardPvpMatchRewards(
+        db,
+        {
+          matchId: match.id,
+          mode: match.mode,
+          botLevel: BOT_LEVELS.has(match.bot_level as BotLevel)
+            ? (match.bot_level as AiBotLevel)
+            : null,
+          startedAt: match.started_at,
+          finishedAt: now,
+          winnerUids: result.winnerUids,
+          winningTeam: result.winningTeam,
+          players: players.map((p) => ({
+            uid: p.uid,
+            isBot: !!p.is_bot,
+            team: p.team,
+            correctCount: p.correct_count,
+            currentIndex: p.current_index,
+            leftFlag: !!p.left_flag,
+            flaggedCount: p.flagged_count,
+            rank: rankByUid.get(p.uid) ?? null,
+          })),
+        },
+        { audit: logAudit, ipAddress: req ? getClientIp(req) : 'server' }
+      );
+    } catch (err) {
+      console.error('[economy] PvP match reward failed', match.id, err);
+    }
     logAudit({
       actorUserId: req?.verifiedPrincipal?.id ?? match.host_uid,
       actorRole: req?.verifiedPrincipal?.role ?? null,
@@ -638,6 +738,8 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
         flaggedCount: me.flagged_count,
       },
       // ONLY the current question, never correctIndex/explanation.
+      // illustration_data was sanitized at pick time (answer keys stripped);
+      // matches created before illustration support default to 'none'/null.
       currentQuestion: current
         ? {
             index: me.current_index,
@@ -645,6 +747,16 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
             subject: current.subject,
             question: current.question,
             choices: current.choices,
+            illustration_type:
+              current.illustration_type && PVP_ILLUSTRATION_TYPES.has(current.illustration_type)
+                ? current.illustration_type
+                : 'none',
+            illustration_data:
+              current.illustration_type && PVP_ILLUSTRATION_TYPES.has(current.illustration_type)
+                ? sanitizePvpIllustrationData(
+                    current.illustration_data ? JSON.stringify(current.illustration_data) : null
+                  )
+                : null,
           }
         : null,
       players: players.map((p) => ({
@@ -1068,6 +1180,12 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
       if (me.fifty_used) return fail(res, 409, 'fifty already used');
       const question = parseQuestions(match)[me.current_index];
       if (!question) return fail(res, 500, 'Match question data unavailable');
+      // Decrement server inventory first; no item, no powerup.
+      if (!consumeMatchPowerup(db, { uid: principal.id, matchId: match.id, type: 'fifty' })) {
+        return res
+          .status(409)
+          .json({ ok: false, error: 'No fifty powerup in inventory', code: 'NO_POWERUP' });
+      }
       const wrong = [0, 1, 2, 3].filter((i) => i !== question.correctIndex);
       // Server picks 2 wrong choices to eliminate; the correct one is never included.
       for (let i = wrong.length - 1; i > 0; i--) {
@@ -1080,6 +1198,11 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
       ).run(match.id, principal.id);
     } else {
       if (me.time_used) return fail(res, 409, 'time already used');
+      if (!consumeMatchPowerup(db, { uid: principal.id, matchId: match.id, type: 'extraTime' })) {
+        return res
+          .status(409)
+          .json({ ok: false, error: 'No extraTime powerup in inventory', code: 'NO_POWERUP' });
+      }
       db.prepare(
         `UPDATE pvp_match_players
          SET time_used = 1, deadline_extension_sec = deadline_extension_sec + ?
