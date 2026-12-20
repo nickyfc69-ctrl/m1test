@@ -51,6 +51,11 @@ import { ONET_P6_MATH_80 } from './questionBank/onetP6Math80.ts';
 import { ONET_P6_THAI_80 } from './questionBank/onetP6Thai80.ts';
 import { ONET_P6_SCIENCE_80 } from './questionBank/onetP6Science80.ts';
 import { ONET_P6_ENGLISH_80 } from './questionBank/onetP6English80.ts';
+import { MATH_EXPANSION_2026 } from './questionBank/mathExpansion2026.ts';
+import { SCIENCE_EXPANSION_2026 } from './questionBank/scienceExpansion2026.ts';
+import { THAI_EXPANSION_2026 } from './questionBank/thaiExpansion2026.ts';
+import { SOCIAL_EXPANSION_2026 } from './questionBank/socialExpansion2026.ts';
+import { APTITUDE_EXPANSION_2026 } from './questionBank/aptitudeExpansion2026.ts';
 import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
@@ -1202,6 +1207,116 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       } catch {
         // ignore rollback error
       }
+      throw err;
+    }
+  }
+
+  // Idempotent v3.3.4 migration: question-bank audit fixes (2026-12-20).
+  // Syncs 43 corrected seed items (exact-duplicate rewrites, image-reference
+  // rewording, hint-leak fixes) into already-seeded databases.
+  const v334AuditFixApplied = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_4_QBANK_AUDIT_FIX_2026'")
+    .get() as { key: string } | undefined;
+
+  if (!v334AuditFixApplied) {
+    const correctedIds = new Set([
+      'q-soc-012','q-soc-024','q-soc-032','q-eng-057','q-eng-069','q-eng-081','q-eng-096',
+      'q-p5-eng-02','q-p4-soc-06','q-p5-soc-05',
+      'q-p4-mat-x045','q-p4-mat-x050','q-p4-mat-x061','q-p5-mat-x003','q-p5-mat-x021','q-p5-mat-x085','q-p5-mat-x086',
+      'q-p4-sci-x010','q-p5-sci-x011','q-p5-sci-x031',
+      'q-p5-tha-x072','q-p4-tha-x029',
+      'q-p5-soc-x054','q-p5-soc-x027','q-p5-soc-x033','q-p5-soc-x074','q-p5-soc-x077',
+      'q-p4-apt-x079','q-p5-apt-x091',
+      'q-dt-mat-065','q-dt-sci-061','q-dt-tha-078','q-dt-apt-085','q-dt-apt-078','q-dt-eng-054',
+      'q-eng-p4-e25',
+      'q-onet-p6-mat-059','q-onet-p6-mat-067','q-onet-p6-mat-077',
+      'q-onet-p6-sci-077','q-onet-p6-sci-097','q-onet-p6-eng-083','q-onet-p6-eng-020',
+    ]);
+    const seedPools: ProtectedQuestion[][] = [
+      INITIAL_QUESTIONS_600 as ProtectedQuestion[],
+      PRIMARY_P4_P5_QUESTIONS_72,
+      MATH_P4_P5_EXPANSION_188, SCIENCE_P4_P5_EXPANSION_188, THAI_P4_P5_EXPANSION_188,
+      SOCIAL_P4_P5_EXPANSION_188, APTITUDE_P4_P5_EXPANSION_188,
+      MATH_DIFFICULTY_TIER_92, SCIENCE_DIFFICULTY_TIER_92, THAI_DIFFICULTY_TIER_92,
+      APTITUDE_DIFFICULTY_TIER_92, ENGLISH_DIFFICULTY_TIER_92,
+      ENGLISH_P4_EXPANSION_80,
+      ONET_P6_MATH_80, ONET_P6_SCIENCE_80, ONET_P6_ENGLISH_80, ONET_P6_BANK_80,
+    ];
+    const byId = new Map<string, ProtectedQuestion>();
+    for (const pool of seedPools) for (const q of pool) if (correctedIds.has(q.id) && !byId.has(q.id)) byId.set(q.id, q);
+    const nowIso = new Date().toISOString();
+    const updateStmt = db.prepare(`
+      UPDATE protected_questions
+      SET topic = ?, subtopic = ?, question_text = ?, choices_json = ?, correct_index = ?,
+          explanation = ?, hint = ?, updated_at = ?
+      WHERE id = ?
+    `);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of byId.values()) {
+        updateStmt.run(q.topic, q.subtopic || q.topic, q.question, JSON.stringify(q.choices),
+          q.correctIndex, q.explanation, q.hint || '', nowIso, q.id);
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_4_QBANK_AUDIT_FIX_2026', nowIso);
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+      throw err;
+    }
+  }
+
+  // Idempotent v3.3.5 migration: 2026 expansion +1,120 original questions
+  // (Math 172, Science 172, Thai 202, Social 302, Aptitude 272; English already 700)
+  // Total verified bank: 3,080 + 1,120 = 4,200 items (700 per subject).
+  // New items are qcStatus REVIEW_REQUIRED pending human academic review.
+  const v335ExpansionApplied = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_5_EXPANSION_2026_1120'")
+    .get() as { key: string } | undefined;
+
+  if (!v335ExpansionApplied) {
+    const nowIso = new Date().toISOString();
+    const insertExpansionStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const expansion2026: ProtectedQuestion[] = [
+      ...MATH_EXPANSION_2026,
+      ...SCIENCE_EXPANSION_2026,
+      ...THAI_EXPANSION_2026,
+      ...SOCIAL_EXPANSION_2026,
+      ...APTITUDE_EXPANSION_2026,
+    ];
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of expansion2026) {
+        insertExpansionStmt.run(
+          q.id, q.code, q.subject, q.topic, q.subtopic || q.topic, q.difficulty,
+          normalizeGradeLevel(q.gradeLevel), q.pool || 'SECURE_EXAM', q.questionType || 'mcq',
+          q.question, JSON.stringify(q.choices), q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation, q.hint || '', q.recommendedSeconds || 55, q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'REVIEW_REQUIRED',
+          JSON.stringify(['Original authored 2026 expansion item; pending qualified human academic review']),
+          q.sourceTag ?? 'EXPANSION_2026',
+          q.createdAt ?? nowIso, nowIso
+        );
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_5_EXPANSION_2026_1120', nowIso);
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
       throw err;
     }
   }
