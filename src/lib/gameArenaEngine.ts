@@ -36,6 +36,8 @@ export interface MatchDeckConfig {
   titleTh: string;
   subtitleTh: string;
   badgeColorClass: string;
+  /** Full server pool size (pairs live server-side; client keeps only a sample). */
+  poolSize: number;
   pairs: MatchPairCard[];
 }
 
@@ -277,7 +279,8 @@ export const MATCH_DECKS: MatchDeckConfig[] = [
   {
     id: 'english_onet',
     titleTh: 'คำศัพท์อังกฤษ O-NET ป.6',
-    subtitleTh: 'จับคู่คำศัพท์อังกฤษออกสอบบ่อยกับความหมายภาษาไทย (18 คู่)',
+    subtitleTh: 'จับคู่คำศัพท์อังกฤษออกสอบบ่อยกับความหมายภาษาไทย ไม่ซ้ำจนกว่าจะครบคลัง',
+    poolSize: 188,
     badgeColorClass: 'text-indigo-700',
     pairs: [
       { id: 'en-1', leftText: 'environment', rightText: 'สิ่งแวดล้อม', categoryTag: 'Vocab' },
@@ -303,7 +306,8 @@ export const MATCH_DECKS: MatchDeckConfig[] = [
   {
     id: 'math_formulas',
     titleTh: 'สูตรคณิตสายฟ้า ป.6–ม.1',
-    subtitleTh: 'จับคู่ชื่อสูตรเรขาคณิต ร้อยละ และสมบัติจำนวนกับสูตรจริง (16 คู่)',
+    subtitleTh: 'จับคู่ชื่อสูตรเรขาคณิต ร้อยละ และสมบัติจำนวนกับสูตรจริง ไม่ซ้ำจนกว่าจะครบคลัง',
+    poolSize: 86,
     badgeColorClass: 'text-sky-700',
     pairs: [
       { id: 'ma-1', leftText: 'พื้นที่สามเหลี่ยม', rightText: '½ × ฐาน × สูง', categoryTag: 'เรขาคณิต' },
@@ -327,7 +331,8 @@ export const MATCH_DECKS: MatchDeckConfig[] = [
   {
     id: 'science_facts',
     titleTh: 'คลังหลักการวิทย์ ป.6',
-    subtitleTh: 'จับคู่ปรากฏการณ์ วงจรไฟฟ้า การแยกสาร และดาราศาสตร์ (16 คู่)',
+    subtitleTh: 'จับคู่ปรากฏการณ์ วงจรไฟฟ้า การแยกสาร และดาราศาสตร์ ไม่ซ้ำจนกว่าจะครบคลัง',
+    poolSize: 86,
     badgeColorClass: 'text-emerald-700',
     pairs: [
       { id: 'sc-1', leftText: 'การสังเคราะห์ด้วยแสง', rightText: 'สร้างน้ำตาลและออกซิเจน', categoryTag: 'พืช' },

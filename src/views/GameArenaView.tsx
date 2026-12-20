@@ -57,6 +57,7 @@ import {
   nextArenaBossRun,
   startArenaBossRun,
 } from '../lib/arenaBossClient';
+import { warmArenaConnection } from '../lib/arenaRunClient';
 import {
   ARENA_BADGES,
   ARENA_BOSSES,
@@ -2789,7 +2790,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             <button
               key={tab.key}
               type="button"
-              onClick={() => setHubTab(tab.key)}
+              onClick={() => { if (tab.key === 'match') warmArenaConnection(); setHubTab(tab.key); }}
               className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                 active
                   ? 'bg-white text-slate-900 shadow-sm'
@@ -2984,11 +2985,14 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             {MATCH_DECKS.map((deck) => (
               <div
                 key={deck.id}
+                onMouseEnter={() => warmArenaConnection()}
+                onTouchStart={() => warmArenaConnection()}
+                onFocus={() => warmArenaConnection()}
                 className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/70 p-5"
               >
                 <div>
                   <div className={`text-xs font-semibold ${deck.badgeColorClass}`}>
-                    {deck.pairs.length} คู่ในสำรับ
+                    {deck.poolSize} คู่ในคลัง · ไม่ซ้ำจนกว่าจะครบ
                   </div>
                   <h3 className="mt-1 text-base font-bold text-slate-900">{deck.titleTh}</h3>
                   <p className="mt-1.5 text-xs text-slate-600">{deck.subtitleTh}</p>

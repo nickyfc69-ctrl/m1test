@@ -105,6 +105,8 @@ export interface StartArenaRunResponse {
   mode: ArenaRunMode;
   question: ArenaRunQuestion | null;
   cards: ArenaRunCard[] | null;
+  /** Pre-dealt next match wave, sent with the start payload (preload). */
+  nextCards: ArenaRunCard[] | null;
   state: ArenaRunState;
   poolSize: number;
   seenInCycle: number;
@@ -160,6 +162,10 @@ export interface MatchAttemptResponse {
   timeLeftSec: number | null;
   deadlineAt: number | null;
   cards: ArenaRunCard[] | null;
+  nextCards: ArenaRunCard[] | null;
+  poolSize: number;
+  seenInCycle: number;
+  cycleReset: boolean;
   waveCleared: boolean;
   gameOver: boolean;
   summary: ArenaRunSummary | null;
@@ -203,6 +209,31 @@ function thaiMessageForStatus(status: number, serverError?: string): string {
   return 'เซิร์ฟเวอร์เกมตอบกลับไม่สำเร็จ กรุณาลองใหม่อีกครั้ง';
 }
 
+let warmPromise: Promise<void> | null = null;
+/**
+ * Warm the connection + auth token before the player taps start (call on
+ * entering Game Arena / hovering or touching a match deck card), so the
+ * start request reuses a live connection instead of paying DNS/TLS/token
+ * latency on a cold Render instance.
+ */
+export function warmArenaConnection(): void {
+  if (warmPromise) return;
+  warmPromise = (async () => {
+    try {
+      const user = firebaseAuth.currentUser;
+      if (user) await user.getIdToken();
+      await fetch('/api/health', { method: 'GET', credentials: 'include' });
+    } catch {
+      /* best-effort warm-up only */
+    }
+  })().finally(() => {
+    // Allow re-warming after a while (connection may have gone idle).
+    window.setTimeout(() => {
+      warmPromise = null;
+    }, 60_000);
+  });
+}
+
 async function postArenaRun<T extends { ok: boolean }>(
   path: string,
   body: Record<string, unknown>,
@@ -230,6 +261,7 @@ async function postArenaRun<T extends { ok: boolean }>(
         Authorization: `Bearer ${idToken}`,
       },
       credentials: 'include',
+      keepalive: true,
       body: JSON.stringify(body),
     });
   } catch {
@@ -394,6 +426,7 @@ export async function startArenaRun(params: {
   if (!data.runId) throw malformed();
   const question = normalizeQuestion(data.question);
   const cards = normalizeCards(data.cards);
+  const nextCards = normalizeCards(data.nextCards);
   if (params.mode === 'tower' && !question) throw malformed();
   if (params.mode === 'match' && !cards) throw malformed();
   return {
@@ -401,6 +434,7 @@ export async function startArenaRun(params: {
     mode: params.mode,
     question,
     cards,
+    nextCards,
     state: normalizeState(data.state as RawState),
     poolSize: num(data.poolSize, 0),
     seenInCycle: num(data.seenInCycle, 0),
@@ -529,11 +563,12 @@ export async function heartBoostArenaRun(
 export async function matchAttemptArenaRun(
   runId: string,
   cardA: string,
-  cardB: string
+  cardB: string,
+  clientAttemptAt: number = Date.now()
 ): Promise<MatchAttemptResponse> {
   const data = await postArenaRun<MatchAttemptResponse>(
     `/api/game/arena/runs/${encodeURIComponent(runId)}/match-attempt`,
-    { cardA, cardB }
+    { cardA, cardB, clientAttemptAt }
   );
   if (typeof data.matched !== 'boolean') throw malformed();
   return {
@@ -550,6 +585,10 @@ export async function matchAttemptArenaRun(
         : null,
     deadlineAt: normalizeDeadlineAt(data.deadlineAt),
     cards: normalizeCards(data.cards),
+    nextCards: normalizeCards(data.nextCards),
+    poolSize: num(data.poolSize, 0),
+    seenInCycle: num(data.seenInCycle, 0),
+    cycleReset: Boolean(data.cycleReset),
     waveCleared: Boolean(data.waveCleared),
     gameOver: Boolean(data.gameOver),
     summary: normalizeSummary(data.summary, 'match'),
@@ -574,4 +613,51 @@ export async function abandonArenaRun(runId: string): Promise<AbandonArenaRunRes
     `/api/game/arena/runs/${encodeURIComponent(runId)}/abandon`,
     {}
   );
+}
+
+export interface MatchSyncResponse {
+  ok: true;
+  status: string;
+  score: number;
+  combo: number;
+  maxCombo: number;
+  pairsMatched: number;
+  wavesCleared: number;
+  timeLeftSec: number | null;
+  deadlineAt: number | null;
+  cards: ArenaRunCard[] | null;
+  nextCards: ArenaRunCard[] | null;
+  poolSize: number;
+  seenInCycle: number;
+  cycleReset: boolean;
+  gameOver: boolean;
+  summary: ArenaRunSummary | null;
+}
+
+/** Resync authoritative match state after a lost/failed attempt response. */
+export async function syncMatchArenaRun(runId: string): Promise<MatchSyncResponse> {
+  const data = await postArenaRun<MatchSyncResponse>(
+    `/api/game/arena/runs/${encodeURIComponent(runId)}/sync`,
+    {}
+  );
+  return {
+    ...data,
+    score: num(data.score, 0),
+    combo: num(data.combo, 0),
+    maxCombo: num(data.maxCombo, 0),
+    pairsMatched: num(data.pairsMatched, 0),
+    wavesCleared: num(data.wavesCleared, 0),
+    timeLeftSec:
+      typeof data.timeLeftSec === 'number' && Number.isFinite(data.timeLeftSec)
+        ? data.timeLeftSec
+        : null,
+    deadlineAt: normalizeDeadlineAt(data.deadlineAt),
+    cards: normalizeCards(data.cards),
+    nextCards: normalizeCards(data.nextCards),
+    poolSize: num(data.poolSize, 0),
+    seenInCycle: num(data.seenInCycle, 0),
+    cycleReset: Boolean(data.cycleReset),
+    gameOver: Boolean(data.gameOver),
+    summary: normalizeSummary(data.summary, 'match'),
+  };
 }
