@@ -132,9 +132,9 @@ async function playBossVictory(uid) {
 
 try {
   /* ---------- deck data ---------- */
-  eq('deck english_onet 18 pairs', ARENA_MATCH_DECKS.find((d) => d.id === 'english_onet').pairs.length, 18);
-  eq('deck math_formulas 16 pairs', ARENA_MATCH_DECKS.find((d) => d.id === 'math_formulas').pairs.length, 16);
-  eq('deck science_facts 16 pairs', ARENA_MATCH_DECKS.find((d) => d.id === 'science_facts').pairs.length, 16);
+  eq('deck english_onet 188 pairs', ARENA_MATCH_DECKS.find((d) => d.id === 'english_onet').pairs.length, 188);
+  eq('deck math_formulas 86 pairs', ARENA_MATCH_DECKS.find((d) => d.id === 'math_formulas').pairs.length, 86);
+  eq('deck science_facts 86 pairs', ARENA_MATCH_DECKS.find((d) => d.id === 'science_facts').pairs.length, 86);
 
   /* ---------- per-run caps (pure) ---------- */
   const bossCap = computeArenaReward('boss', {
@@ -361,6 +361,43 @@ try {
   eq('match summary pairs 7 waves 1', `${att.json.summary.pairsMatched}/${att.json.summary.wavesCleared}`, '7/1');
   eq('match coins 22', att.json.summary.coinsGranted, 22);
   eq('match xp 26', att.json.summary.xpGranted, 26);
+
+
+  /* ---------- match pool size / dedupe / preload / seen no-repeat ---------- */
+  const totalPairs = ARENA_MATCH_DECKS.reduce((n, d) => n + d.pairs.length, 0);
+  check('match pool >= 300 pairs', totalPairs >= 300, `total=${totalPairs}`);
+  for (const d of ARENA_MATCH_DECKS) {
+    eq(`deck ${d.id} left unique`, new Set(d.pairs.map((x) => x.leftText)).size, d.pairs.length);
+    eq(`deck ${d.id} right unique`, new Set(d.pairs.map((x) => x.rightText)).size, d.pairs.length);
+    eq(`deck ${d.id} id unique`, new Set(d.pairs.map((x) => x.id)).size, d.pairs.length);
+  }
+  const pre1 = await call('/game/arena/runs', 'preload-user', { mode: 'match', deckId: 'english_onet' });
+  eq('match preload next wave 12 cards', pre1.json.nextCards.length, 12);
+  check('match preload no pairId', !JSON.stringify(pre1.json).includes('pairId'));
+  const pre1Texts = new Set([...pre1.json.cards, ...pre1.json.nextCards].map((c) => c.text));
+  eq('match preload current+next disjoint', pre1Texts.size, 24);
+  check('match poolSize reported', pre1.json.poolSize >= 100, `pool=${pre1.json.poolSize}`);
+  eq('match seenInCycle counts dealt+preloaded', pre1.json.seenInCycle, 12);
+  const sync1 = await call(`/game/arena/runs/${pre1.json.runId}/sync`, 'preload-user', {});
+  eq('match sync ok', sync1.json.ok, true);
+  eq('match sync cards match board', sync1.json.cards.length, 12);
+  await call(`/game/arena/runs/${pre1.json.runId}/abandon`, 'preload-user', {});
+  const pre2 = await call('/game/arena/runs', 'preload-user', { mode: 'match', deckId: 'english_onet' });
+  const pre2Texts = [...pre2.json.cards, ...pre2.json.nextCards].map((c) => c.text);
+  check('match no repeat across games (server seen)', pre2Texts.every((t) => !pre1Texts.has(t)));
+  eq('match seen grows across games', pre2.json.seenInCycle, 24);
+  await call(`/game/arena/runs/${pre2.json.runId}/abandon`, 'preload-user', {});
+  // Exhaustion: mark all but 6 english pairs seen; board must be exactly those 6.
+  const engDeck = ARENA_MATCH_DECKS.find((d) => d.id === 'english_onet');
+  const unseen6 = engDeck.pairs.slice(0, 6);
+  const markSeen = db.prepare(
+    "INSERT OR REPLACE INTO practice_seen_questions (uid, mode, deck, question_id, seen_at) VALUES ('exhaust-user', 'arena_match', 'english_onet', ?, ?)"
+  );
+  engDeck.pairs.slice(6).forEach((pair, i) => markSeen.run(pair.id, clock + i));
+  const exh = await call('/game/arena/runs', 'exhaust-user', { mode: 'match', deckId: 'english_onet' });
+  const exhLeft = exh.json.cards.filter((c) => c.side === 'left').map((c) => c.text).sort();
+  eq('match exhaustion serves only unseen', JSON.stringify(exhLeft), JSON.stringify(unseen6.map((x) => x.leftText).sort()));
+  await call(`/game/arena/runs/${exh.json.runId}/abandon`, 'exhaust-user', {});
 
   /* ---------- seen no-repeat + cycle reset ---------- */
   const seenStmt = db.prepare(

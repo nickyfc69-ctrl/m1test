@@ -313,8 +313,11 @@ interface ArenaState {
   cycleReset: boolean;
   powerupsUsed: { fifty: boolean; hint: boolean; heart: boolean };
   cards: ArenaCard[];
+  /** Next wave pre-dealt (and pre-sent to the client) so wave transitions need no extra round-trip. */
+  nextCards: ArenaCard[];
   deckQueue: string[];
   lastResolveAt: number | null;
+  lastClientAttemptAt: number | null;
 }
 
 interface ArenaRunRow {
@@ -363,8 +366,10 @@ function freshState(): ArenaState {
     cycleReset: false,
     powerupsUsed: { fifty: false, hint: false, heart: false },
     cards: [],
+    nextCards: [],
     deckQueue: [],
     lastResolveAt: null,
+    lastClientAttemptAt: null,
   };
 }
 
@@ -711,18 +716,66 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
 
   /* ---------- match board ---------- */
 
-  const dealWave = (state: ArenaState, deckId: string): void => {
+  /**
+   * Deal one match wave of pairs the user has NOT seen in this deck cycle
+   * (practice_seen_questions, mode='arena_match'), marking them seen at deal
+   * time so repeats cannot occur across games/devices until the whole deck
+   * pool is exhausted. On exhaustion the cycle resets keeping the most
+   * recent 20 pairs (plus any pairs currently on the board / pre-dealt)
+   * out of the first new wave. A short final wave (< MATCH_WAVE_PAIRS) is
+   * dealt rather than repeating pairs early.
+   */
+  const dealWave = (
+    uid: string,
+    state: ArenaState,
+    deckId: string,
+    now: number,
+    excludePairIds: Set<string> = new Set()
+  ): ArenaCard[] => {
     const deck = ARENA_MATCH_DECKS.find((d) => d.id === deckId) ?? ARENA_MATCH_DECKS[0];
-    if (state.deckQueue.length < MATCH_WAVE_PAIRS) {
-      state.deckQueue = shuffle(deck.pairs.map((p) => p.id));
+    state.poolSize = deck.pairs.length;
+    const seenRows = db
+      .prepare(
+        `SELECT question_id FROM practice_seen_questions
+         WHERE uid = ? AND mode = 'arena_match' AND deck = ? ORDER BY seen_at DESC`
+      )
+      .all(uid, deck.id) as unknown as Array<{ question_id: string }>;
+    const seenIds = new Set(seenRows.map((r) => r.question_id));
+    let candidates = deck.pairs.filter((pair) => !seenIds.has(pair.id) && !excludePairIds.has(pair.id));
+    if (candidates.length === 0) {
+      state.cycleReset = true;
+      const keepRecent = seenRows
+        .map((r) => r.question_id)
+        .filter((id) => !excludePairIds.has(id))
+        .slice(0, KEEP_RECENT_ON_RESET);
+      db.prepare(
+        "DELETE FROM practice_seen_questions WHERE uid = ? AND mode = 'arena_match' AND deck = ?"
+      ).run(uid, deck.id);
+      const keepStmt = db.prepare(
+        `INSERT OR IGNORE INTO practice_seen_questions (uid, mode, deck, question_id, seen_at)
+         VALUES (?, 'arena_match', ?, ?, ?)`
+      );
+      keepRecent.forEach((id, i) => keepStmt.run(uid, deck.id, id, now - (keepRecent.length - i)));
+      const keepSet = new Set(keepRecent);
+      candidates = deck.pairs.filter((pair) => !keepSet.has(pair.id) && !excludePairIds.has(pair.id));
     }
-    const waveIds = state.deckQueue.splice(0, MATCH_WAVE_PAIRS);
+    const wavePairs = shuffle(candidates).slice(0, MATCH_WAVE_PAIRS);
+    const markStmt = db.prepare(
+      `INSERT OR REPLACE INTO practice_seen_questions (uid, mode, deck, question_id, seen_at)
+       VALUES (?, 'arena_match', ?, ?, ?)`
+    );
+    wavePairs.forEach((pair, i) => markStmt.run(uid, deck.id, pair.id, now + i));
+    const seenAfter = db
+      .prepare(
+        "SELECT COUNT(*) AS cnt FROM practice_seen_questions WHERE uid = ? AND mode = 'arena_match' AND deck = ?"
+      )
+      .get(uid, deck.id) as unknown as { cnt: number };
+    state.seenInCycle = Number(seenAfter?.cnt ?? wavePairs.length);
     const cards: ArenaCard[] = [];
-    for (const pairId of waveIds) {
-      const pair = deck.pairs.find((p) => p.id === pairId)!;
+    for (const pair of wavePairs) {
       cards.push({
         cardId: `card_${crypto.randomUUID()}`,
-        pairId,
+        pairId: pair.id,
         side: 'left',
         text: pair.leftText,
         categoryTag: pair.categoryTag,
@@ -730,14 +783,14 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
       });
       cards.push({
         cardId: `card_${crypto.randomUUID()}`,
-        pairId,
+        pairId: pair.id,
         side: 'right',
         text: pair.rightText,
         categoryTag: pair.categoryTag,
         matched: false,
       });
     }
-    state.cards = shuffle(cards);
+    return shuffle(cards);
   };
 
   /* ---------- powerup consumption (arena inventory) ---------- */
@@ -1068,8 +1121,16 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
       if (mode === 'blitz') deadlineAt = now + BLITZ_SECONDS * 1000;
       if (mode === 'match') {
         deadlineAt = now + MATCH_SECONDS * 1000;
-        dealWave(state, deckId!);
-        state.poolSize = ARENA_MATCH_DECKS.find((d) => d.id === deckId)!.pairs.length;
+        state.cards = dealWave(principal.id, state, deckId!, now);
+        // Pre-deal + pre-send the next wave so clearing a board swaps
+        // instantly on the client with no extra round-trip.
+        state.nextCards = dealWave(
+          principal.id,
+          state,
+          deckId!,
+          now,
+          new Set(state.cards.map((c) => c.pairId))
+        );
       } else {
         const picked = pickQuestion(principal.id, mode, bossId, subjectKey, new Set(), now);
         if (!picked) {
@@ -1114,6 +1175,7 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
         deckId,
         question: questionDto(current),
         cards: mode === 'match' ? cardsDto(state.cards) : null,
+        nextCards: mode === 'match' ? cardsDto(state.nextCards) : null,
         state: stateDto(run, state, now),
         poolSize: state.poolSize,
         seenInCycle: state.seenInCycle,
@@ -1475,7 +1537,7 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
       if (run.status === 'finished') return fail(res, 409, 'รอบนี้จบแล้ว');
       if (run.status !== 'playing') return fail(res, 409, 'รอบนี้ถูกยกเลิกแล้ว');
 
-      const body = (req.body ?? {}) as { cardA?: unknown; cardB?: unknown };
+      const body = (req.body ?? {}) as { cardA?: unknown; cardB?: unknown; clientAttemptAt?: unknown };
       const cardA = state.cards.find((c) => c.cardId === body.cardA);
       const cardB = state.cards.find((c) => c.cardId === body.cardB);
       if (!cardA || !cardB || cardA.cardId === cardB.cardId) {
@@ -1500,14 +1562,29 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
           timeLeftSec: 0,
           deadlineAt: saved.deadline_at,
           cards: cardsDto(state.cards),
+          nextCards: cardsDto(state.nextCards),
+          poolSize: state.poolSize,
+          seenInCycle: state.seenInCycle,
+          cycleReset: state.cycleReset,
           waveCleared: false,
           gameOver: true,
           summary,
         });
       }
 
+      // Optimistic clients queue attempts and send them sequentially, so
+      // server arrival spacing can bunch up after network lag and must not
+      // flag honest fast play. Judge spam spacing by the client's own
+      // attempt timestamp (clamped, monotonic per run); reward caps and
+      // the mismatch time penalty still bound any abuse.
+      const clientAttemptAt =
+        typeof body.clientAttemptAt === 'number' && Number.isFinite(body.clientAttemptAt)
+          ? Math.min(body.clientAttemptAt, now + 5000)
+          : now;
       const flagged =
-        state.lastResolveAt !== null && now - state.lastResolveAt < FLAG_MS;
+        state.lastClientAttemptAt !== null &&
+        clientAttemptAt - state.lastClientAttemptAt < FLAG_MS;
+      state.lastClientAttemptAt = Math.max(state.lastClientAttemptAt ?? 0, clientAttemptAt);
       state.attempts += 1;
       state.lastResolveAt = now;
       let matched = false;
@@ -1532,7 +1609,19 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
           waveCleared = true;
           state.wavesCleared += 1;
           deadlineAt += MATCH_WAVE_BONUS_SEC * 1000;
-          dealWave(state, run.deck_id ?? 'english_onet');
+          // Promote the pre-dealt wave the client already has, then
+          // pre-deal the following one for the next transition.
+          state.cards =
+            state.nextCards.length > 0
+              ? state.nextCards
+              : dealWave(run.uid, state, run.deck_id ?? 'english_onet', now);
+          state.nextCards = dealWave(
+            run.uid,
+            state,
+            run.deck_id ?? 'english_onet',
+            now,
+            new Set(state.cards.map((c) => c.pairId))
+          );
         }
       } else {
         state.combo = 0;
@@ -1556,6 +1645,10 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
           timeLeftSec: 0,
           deadlineAt: saved.deadline_at,
           cards: cardsDto(state.cards),
+          nextCards: cardsDto(state.nextCards),
+          poolSize: state.poolSize,
+          seenInCycle: state.seenInCycle,
+          cycleReset: state.cycleReset,
           waveCleared,
           gameOver: true,
           summary,
@@ -1575,12 +1668,53 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
         timeLeftSec: Math.max(0, Math.ceil((deadlineAt - now) / 1000)),
         deadlineAt: saved.deadline_at,
         cards: cardsDto(state.cards),
+          nextCards: cardsDto(state.nextCards),
+          poolSize: state.poolSize,
+          seenInCycle: state.seenInCycle,
+          cycleReset: state.cycleReset,
         waveCleared,
         gameOver: false,
         summary: null,
       });
     }
   );
+
+
+  /* ---------- match resync (optimistic client recovery) ---------- */
+
+  router.post('/game/arena/runs/:id/sync', requireVerifiedUser(), (req: ArenaRequest, res) => {
+    const principal = principalOf(req, res);
+    if (!principal) return;
+    const now = nowFn();
+    if (!guardActionRate(res, principal.id, now)) return;
+    const loaded = loadOwnedRun(req, res, principal, now);
+    if (!loaded) return;
+    const { run, state } = loaded;
+    if (run.mode !== 'match') return fail(res, 400, 'ใช้ได้เฉพาะโหมดจับคู่');
+    const summary =
+      run.status === 'finished' && run.summary_json
+        ? (JSON.parse(run.summary_json) as Record<string, unknown>)
+        : null;
+    return res.json({
+      ok: true,
+      status: run.status,
+      score: state.score,
+      combo: state.combo,
+      maxCombo: state.maxCombo,
+      pairsMatched: state.pairsMatched,
+      wavesCleared: state.wavesCleared,
+      timeLeftSec:
+        run.deadline_at === null ? null : Math.max(0, Math.ceil((run.deadline_at - now) / 1000)),
+      deadlineAt: run.deadline_at,
+      cards: cardsDto(state.cards),
+      nextCards: cardsDto(state.nextCards),
+      poolSize: state.poolSize,
+      seenInCycle: state.seenInCycle,
+      cycleReset: state.cycleReset,
+      gameOver: run.status === 'finished',
+      summary,
+    });
+  });
 
   /* ---------- finish / abandon ---------- */
 
