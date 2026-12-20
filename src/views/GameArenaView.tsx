@@ -613,17 +613,21 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
   const levelInfo = useMemo(() => {
     if (economy) {
       const w = economy.wallet;
+      const derived = getLevelInfo(w.xp); // เลเวลจาก XP เซิร์ฟเวอร์เสมอ
       return {
-        level: w.level,
-        titleTh: w.levelTitleTh || getLevelInfo(w.xp).titleTh,
-        currentLevelXp: w.xpIntoLevel,
-        nextLevelXp: w.xpForNextLevel,
-        progressPct: Math.min(100, Math.round((w.xpIntoLevel / Math.max(1, w.xpForNextLevel)) * 100)),
+        level: derived.level,
+        titleTh: w.levelTitleTh || derived.titleTh,
+        currentLevelXp: derived.currentLevelXp,
+        nextLevelXp: derived.nextLevelXp,
+        progressPct: derived.progressPct,
       };
     }
     return getLevelInfo(profile.xp);
   }, [economy, profile.xp]);
-  const petEvo = useMemo(() => getPetEvolution(profile.xp), [profile.xp]);
+  const petEvo = useMemo(
+    () => getPetEvolution(economy ? economy.wallet.xp : profile.xp),
+    [economy, profile.xp]
+  );
   const chestQuota = useMemo(() => {
     if (economy) {
       return {

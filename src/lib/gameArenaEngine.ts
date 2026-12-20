@@ -570,6 +570,19 @@ function getStorageKey(userId: string): string {
   return `smart_m1_game_arena_profile_v1_${userId || 'guest'}`;
 }
 
+/** ยอดล่าสุดจากเซิร์ฟเวอร์ (economy cache) ถ้ามี — ใช้ทับค่า legacy ในโปรไฟล์เสมอ */
+function readServerWalletCache(userId: string): { coins: number; xp: number } | null {
+  try {
+    const raw = window.localStorage.getItem(`smart_m1_economy_cache_v1_${userId || 'guest'}`);
+    if (!raw) return null;
+    const wallet = (JSON.parse(raw) as { wallet?: { coins?: unknown; xp?: unknown } })?.wallet;
+    if (!wallet || typeof wallet.xp !== 'number' || typeof wallet.coins !== 'number') return null;
+    return { coins: Math.max(0, Math.floor(wallet.coins)), xp: Math.max(0, Math.floor(wallet.xp)) };
+  } catch {
+    return null;
+  }
+}
+
 export function createInitialArenaProfile(): GameArenaProfile {
   return {
     xp: 0,
@@ -609,7 +622,11 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
   if (typeof window === 'undefined') return createInitialArenaProfile();
   try {
     const raw = window.localStorage.getItem(getStorageKey(userId));
-    if (!raw) return createInitialArenaProfile();
+    const serverWallet = readServerWalletCache(userId);
+    if (!raw) {
+      const initial = createInitialArenaProfile();
+      return serverWallet ? { ...initial, coins: serverWallet.coins, xp: serverWallet.xp } : initial;
+    }
     const parsed = JSON.parse(raw) as Partial<GameArenaProfile>;
     const base = createInitialArenaProfile();
     const parsedChestDate = typeof parsed.lastDailyChestDate === 'string' ? parsed.lastDailyChestDate : null;
@@ -622,10 +639,14 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
     const merged: GameArenaProfile = {
       ...base,
       ...parsed,
-      // กันยอดเฟ้อจากโหมดฝึกยุคเก่าแสดงผล (Lv.97/13,930): เพดานแสดงผลในเครื่อง
-      // ยอดจริงมาจากเซิร์ฟเวอร์และ sync ทับค่านี้เสมอ
-      coins: Math.max(0, Math.min(1000, Math.floor(Number(parsed.coins) || 0))),
-      xp: Math.max(0, Math.min(1500, Math.floor(Number(parsed.xp) || 0))),
+      // ยอดเซิร์ฟเวอร์ชนะค่า legacy เสมอ; ถ้ายังไม่เคย sync ใช้เพดานกันยอดเฟ้อ
+      // จากโหมดฝึกยุคเก่า (Lv.97/13,930) เป็นค่าแสดงผลชั่วคราว
+      coins: serverWallet
+        ? serverWallet.coins
+        : Math.max(0, Math.min(1000, Math.floor(Number(parsed.coins) || 0))),
+      xp: serverWallet
+        ? serverWallet.xp
+        : Math.max(0, Math.min(1500, Math.floor(Number(parsed.xp) || 0))),
       petAffection: typeof parsed.petAffection === 'number' ? Math.max(0, Math.min(100, parsed.petAffection)) : base.petAffection,
       petXpBoostRuns: typeof parsed.petXpBoostRuns === 'number' ? Math.max(0, parsed.petXpBoostRuns) : 0,
       bestTowerFloor: typeof parsed.bestTowerFloor === 'number' ? Math.max(0, parsed.bestTowerFloor) : 0,
@@ -654,8 +675,9 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
 export function saveArenaProfile(userId: string, profile: GameArenaProfile): GameArenaProfile {
   const synced = syncBadges({
     ...profile,
-    coins: Math.max(0, Math.min(1000, Math.floor(Number(profile.coins) || 0))),
-    xp: Math.max(0, Math.min(1500, Math.floor(Number(profile.xp) || 0))),
+    // ไม่ clamp บน: ค่าที่บันทึกมาจากเซิร์ฟเวอร์ (sync) อาจเกินเพดาน legacy ได้อย่างถูกต้อง
+    coins: Math.max(0, Math.floor(Number(profile.coins) || 0)),
+    xp: Math.max(0, Math.floor(Number(profile.xp) || 0)),
     updatedAt: new Date().toISOString(),
   });
   if (typeof window !== 'undefined') {

@@ -5,6 +5,8 @@
 
 const SOUND_PREF_KEY = 'smart_m1_game_sound_enabled_v1';
 const VOLUME_PREF_KEY = 'smart_m1_game_sound_volume_v1';
+const PREV_VOLUME_PREF_KEY = 'smart_m1_game_sound_prev_volume_v1';
+export const DEFAULT_GAME_SOUND_VOLUME = 0.7;
 export const GAME_SOUND_CHANGED_EVENT = 'smart-m1-game-sound-changed';
 const lastPlayedAt = new Map<string, number>();
 /** กันเสียงซ้ำรัว: คืน true ถ้าเล่นได้ */
@@ -14,13 +16,40 @@ function throttle(key: string, minGapMs: number): boolean {
   lastPlayedAt.set(key, now);
   return true;
 }
+function readStoredVolume(key: string): number | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null || raw.trim() === '') return null; // Number(null)===0 คือบั๊กเดิมที่ทำให้สไลเดอร์เป็น 0
+    const v = Number(raw);
+    return Number.isFinite(v) && v >= 0 && v <= 1 ? v : null;
+  } catch { return null; }
+}
+function readSoundPref(): boolean {
+  try { return window.localStorage.getItem(SOUND_PREF_KEY) !== 'false'; } catch { return true; }
+}
 export function getGameSoundVolume(): number {
-  if (typeof window === 'undefined') return 0.8;
-  try { const v = Number(window.localStorage.getItem(VOLUME_PREF_KEY)); return Number.isFinite(v) && v >= 0 && v <= 1 ? v : 0.8; } catch { return 0.8; }
+  if (typeof window === 'undefined') return DEFAULT_GAME_SOUND_VOLUME;
+  const stored = readStoredVolume(VOLUME_PREF_KEY);
+  if (stored === null) return DEFAULT_GAME_SOUND_VOLUME;
+  // migrate สถานะเสียเดิม: เสียงเปิดแต่ระดับเสียง 0 (เกิดจากบั๊กค่าเริ่มต้น)
+  if (stored === 0 && readSoundPref()) {
+    const restored = readStoredVolume(PREV_VOLUME_PREF_KEY);
+    const v = restored && restored > 0 ? restored : DEFAULT_GAME_SOUND_VOLUME;
+    try { window.localStorage.setItem(VOLUME_PREF_KEY, String(v)); } catch {}
+    return v;
+  }
+  return stored;
 }
 export function setGameSoundVolume(v: number): void {
   if (typeof window === 'undefined') return;
-  try { window.localStorage.setItem(VOLUME_PREF_KEY, String(Math.min(1, Math.max(0, v)))); } catch {}
+  const clamped = Math.min(1, Math.max(0, v));
+  try {
+    const prev = readStoredVolume(VOLUME_PREF_KEY);
+    if (clamped === 0 && prev && prev > 0) window.localStorage.setItem(PREV_VOLUME_PREF_KEY, String(prev));
+    window.localStorage.setItem(VOLUME_PREF_KEY, String(clamped));
+    // สไลเดอร์กับปุ่มต้องตรงกันเสมอ: 0 = ปิดเสียง, >0 = เปิดเสียง
+    window.localStorage.setItem(SOUND_PREF_KEY, clamped > 0 ? 'true' : 'false');
+  } catch {}
   window.dispatchEvent(new CustomEvent(GAME_SOUND_CHANGED_EVENT));
 }
 
@@ -48,18 +77,22 @@ function getAudioContext(): AudioContext | null {
 
 export function isGameSoundEnabled(): boolean {
   if (typeof window === 'undefined') return true;
-  try {
-    const raw = window.localStorage.getItem(SOUND_PREF_KEY);
-    if (raw === null) return true;
-    return raw !== 'false';
-  } catch {
-    return true;
-  }
+  return readSoundPref() && getGameSoundVolume() > 0;
 }
 
 export function setGameSoundEnabled(enabled: boolean): void {
   if (typeof window === 'undefined') return;
-  try { window.localStorage.setItem(SOUND_PREF_KEY, enabled ? 'true' : 'false'); } catch {}
+  try {
+    if (!enabled) {
+      const cur = readStoredVolume(VOLUME_PREF_KEY);
+      if (cur && cur > 0) window.localStorage.setItem(PREV_VOLUME_PREF_KEY, String(cur));
+    } else if ((readStoredVolume(VOLUME_PREF_KEY) ?? 0) === 0) {
+      // เปิดเสียงอีกครั้ง: คืนระดับเสียงเดิม หรือค่าเริ่มต้นถ้าไม่มี
+      const prev = readStoredVolume(PREV_VOLUME_PREF_KEY);
+      window.localStorage.setItem(VOLUME_PREF_KEY, String(prev && prev > 0 ? prev : DEFAULT_GAME_SOUND_VOLUME));
+    }
+    window.localStorage.setItem(SOUND_PREF_KEY, enabled ? 'true' : 'false');
+  } catch {}
   window.dispatchEvent(new CustomEvent(GAME_SOUND_CHANGED_EVENT));
   if (enabled) getAudioContext(); // resume ใน user gesture
 }

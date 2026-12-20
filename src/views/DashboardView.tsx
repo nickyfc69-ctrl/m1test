@@ -70,6 +70,7 @@ import {
   getLevelInfo,
   loadArenaProfile,
 } from '../lib/gameArenaEngine';
+import { fetchEconomyMe, loadCachedEconomy } from '../lib/economyClient';
 
 interface DashboardViewProps {
   db: AppDatabase;
@@ -132,7 +133,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onUpdateProfile,
 }) => {
   const arenaProfile = useMemo(() => loadArenaProfile(userId), [userId]);
-  const arenaLevel = useMemo(() => getLevelInfo(arenaProfile.xp), [arenaProfile.xp]);
+  // เลเวล/เหรียญจากกระเป๋าเซิร์ฟเวอร์เท่านั้น (แคชล่าสุดก่อน แล้วดึงสดทับ)
+  const [serverWallet, setServerWallet] = useState(() => loadCachedEconomy(userId)?.wallet ?? null);
+  useEffect(() => {
+    let alive = true;
+    fetchEconomyMe(userId)
+      .then((s) => { if (alive) setServerWallet(s.wallet); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [userId]);
+  const arenaLevel = useMemo(
+    () => getLevelInfo(serverWallet ? serverWallet.xp : arenaProfile.xp),
+    [serverWallet, arenaProfile.xp]
+  );
+  const arenaCoins = serverWallet ? serverWallet.coins : arenaProfile.coins;
   const unclaimedQuests = useMemo(
     () => arenaProfile.dailyQuests.filter((q) => !q.claimed && q.progress >= q.target).length,
     [arenaProfile.dailyQuests]
@@ -444,7 +458,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1 font-mono font-bold tabular-nums">
                 <Coins className="h-3.5 w-3.5" />
-                {arenaProfile.coins} เหรียญ
+                {arenaCoins} เหรียญ
               </span>
             </div>
             <div className="mt-0.5 text-sm font-bold text-white">
