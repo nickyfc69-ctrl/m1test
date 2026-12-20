@@ -8,6 +8,13 @@ import {
   getCurfewStatus,
   type CurfewStatus,
 } from './curfew.ts';
+import {
+  getGradePlanStatus,
+  pretestGradeMix,
+  registerGradePlanRoutes,
+  type GradeLevel,
+  type GradePlanStatus,
+} from './gradePlan.ts';
 
 /**
  * Daily Pretest gate.
@@ -250,6 +257,8 @@ export interface DailyPretestGateResult {
   status: DailyPretestStatus | null;
   /** Set when blocked by weekday curfew instead of the pretest. */
   curfew: CurfewStatus | null;
+  /** Set when blocked because the student has not picked a grade yet. */
+  gradePlan: GradePlanStatus | null;
 }
 
 /**
@@ -263,26 +272,41 @@ export function checkDailyPretestGate(
   now: number = Date.now()
 ): DailyPretestGateResult {
   if (!principal?.id || principal.role !== 'STUDENT') {
-    return { blocked: false, status: null, curfew: null };
+    return { blocked: false, status: null, curfew: null, gradePlan: null };
+  }
+  // Grade selection first: no grade -> no games/exams until picked.
+  const gradePlan = getGradePlanStatus(db, principal.id, now);
+  if (gradePlan.needsGrade) {
+    return { blocked: true, status: getDailyPretestStatus(db, principal.id, now), curfew: null, gradePlan };
   }
   // Weekday curfew first: unlocked tonight lifts everything; locked
   // curfew blocks even if the pretest is already passed. Daily Pretest
   // itself stays available during curfew (its start is not gated).
   const curfew = checkCurfewGate(db, principal, now);
   if (curfew.unlockedTonight) {
-    return { blocked: false, status: getDailyPretestStatus(db, principal.id, now), curfew: curfew.status };
+    return { blocked: false, status: getDailyPretestStatus(db, principal.id, now), curfew: curfew.status, gradePlan };
   }
   if (curfew.blocked) {
-    return { blocked: true, status: getDailyPretestStatus(db, principal.id, now), curfew: curfew.status };
+    return { blocked: true, status: getDailyPretestStatus(db, principal.id, now), curfew: curfew.status, gradePlan };
   }
   const status = getDailyPretestStatus(db, principal.id, now);
-  return { blocked: status.blocked, status, curfew: curfew.status };
+  return { blocked: status.blocked, status, curfew: curfew.status, gradePlan };
 }
 
 export function dailyPretestBlockedBody(
   status: DailyPretestStatus | null,
-  curfew?: CurfewStatus | null
+  curfew?: CurfewStatus | null,
+  gradePlan?: GradePlanStatus | null
 ) {
+  if (gradePlan?.needsGrade) {
+    return {
+      ok: false,
+      error: 'กรุณาเลือกระดับชั้น ป.4 ป.5 หรือ ป.6 ก่อนเริ่มทำข้อสอบหรือเล่นเกม',
+      code: 'GRADE_REQUIRED',
+      dailyPretest: status,
+      gradePlan,
+    };
+  }
   if (curfew?.blocked) {
     return { ...curfewBlockedBody(curfew), dailyPretest: status };
   }
@@ -308,6 +332,8 @@ interface PretestQuestionRow {
   explanation: string;
   illustration_type: string | null;
   illustration_data_json: string | null;
+  grade_level?: string | null;
+  difficulty?: string | null;
 }
 
 function shuffle<T>(arr: T[], rng: () => number): T[] {
@@ -342,41 +368,108 @@ function pickQuestions(
   db: DatabaseSync,
   count: number,
   excludeIds: Set<string>,
-  rng: () => number
+  rng: () => number,
+  grade: GradeLevel | null = null
 ): PretestQuestionRow[] {
   const bySubject = new Map<string, PretestQuestionRow[]>();
   for (const subject of SUBJECTS) {
-    const rows = db
-      .prepare(
-        `SELECT id, subject, question_text, choices_json, correct_index, explanation,
-                illustration_type, illustration_data_json
-         FROM protected_questions
-         WHERE subject = ? AND active = 1
-         ORDER BY RANDOM() LIMIT 120`
-      )
-      .all(subject) as unknown as PretestQuestionRow[];
+    let rows: PretestQuestionRow[] = [];
+    try {
+      rows = db
+        .prepare(
+          `SELECT id, subject, question_text, choices_json, correct_index, explanation,
+                  illustration_type, illustration_data_json, grade_level, difficulty
+           FROM protected_questions
+           WHERE subject = ? AND active = 1
+           ORDER BY RANDOM() LIMIT 240`
+        )
+        .all(subject) as unknown as PretestQuestionRow[];
+    } catch {
+      // Older test schemas without grade_level/difficulty columns.
+      rows = db
+        .prepare(
+          `SELECT id, subject, question_text, choices_json, correct_index, explanation,
+                  illustration_type, illustration_data_json
+           FROM protected_questions
+           WHERE subject = ? AND active = 1
+           ORDER BY RANDOM() LIMIT 240`
+        )
+        .all(subject) as unknown as PretestQuestionRow[];
+    }
     bySubject.set(subject, shuffle(rows, rng));
   }
   const quotas = subjectQuotas(count);
+  // Grade slots for the whole set, e.g. P5: 70% P5 + 30% P4 review.
+  const mix = pretestGradeMix(grade);
+  const gradeSlots: GradeLevel[] = [];
+  for (const g of ['P4', 'P5', 'P6'] as GradeLevel[]) {
+    const n = Math.round(mix[g] * count);
+    for (let i = 0; i < n; i += 1) gradeSlots.push(g);
+  }
+  while (gradeSlots.length > count) gradeSlots.pop();
+  while (gradeSlots.length < count) gradeSlots.push(grade ?? 'P6');
+  const shuffledSlots = shuffle(gradeSlots, rng);
+
   const picked: PretestQuestionRow[] = [];
   const used = new Set<string>();
-  const takeFrom = (subject: string, preferUnseen: boolean): boolean => {
+  const normGrade = (q: PretestQuestionRow): string =>
+    q.grade_level === 'P4' || q.grade_level === 'P5' || q.grade_level === 'P6'
+      ? q.grade_level
+      : 'P6';
+  const takeFrom = (
+    subject: string,
+    wantGrade: GradeLevel | null,
+    preferUnseen: boolean
+  ): boolean => {
     const pool = bySubject.get(subject) ?? [];
-    const idx = pool.findIndex(
-      (q) => !used.has(q.id) && (!preferUnseen || !excludeIds.has(q.id))
-    );
-    if (idx < 0) return false;
-    const [q] = pool.splice(idx, 1);
-    used.add(q.id);
-    picked.push(q);
+    // P6 entrance style: prefer HARD/EXPERT within the wanted grade.
+    const candidates = pool
+      .map((q, idx) => ({ q, idx }))
+      .filter(
+        ({ q }) =>
+          !used.has(q.id) &&
+          (!preferUnseen || !excludeIds.has(q.id)) &&
+          (!wantGrade || normGrade(q) === wantGrade)
+      );
+    if (candidates.length === 0) return false;
+    let chosen = candidates[0];
+    if (grade === 'P6' && wantGrade === 'P6') {
+      const hard = candidates.filter(({ q }) =>
+        ['HARD', 'EXPERT'].includes(String(q.difficulty ?? '').toUpperCase())
+      );
+      if (hard.length > 0 && rng() < 0.7) chosen = hard[0];
+    }
+    pool.splice(chosen.idx, 1);
+    used.add(chosen.q.id);
+    picked.push(chosen.q);
     return true;
   };
-  // Fill each subject quota first (unseen preferred), then top up from
-  // any subject if a quota could not be met.
-  for (const preferUnseen of [true, false]) {
+  // Fill subject quotas honouring grade slots (unseen first), then relax
+  // grade, then unseen, so a thin bank still fills the set.
+  let slotIdx = 0;
+  const subjectSlots = new Map<string, (GradeLevel | null)[]>();
+  for (const subject of SUBJECTS) {
+    const slots: (GradeLevel | null)[] = [];
+    for (let i = 0; i < quotas[subject]; i += 1) {
+      slots.push(shuffledSlots[slotIdx % shuffledSlots.length] ?? null);
+      slotIdx += 1;
+    }
+    subjectSlots.set(subject, slots);
+  }
+  for (const [wantGradeMode, preferUnseen] of [
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ] as const) {
     for (const subject of SUBJECTS) {
       let have = picked.filter((q) => q.subject === subject).length;
-      while (have < quotas[subject] && takeFrom(subject, preferUnseen)) have += 1;
+      const slots = subjectSlots.get(subject) ?? [];
+      while (have < quotas[subject]) {
+        const want = wantGradeMode ? (slots[have] ?? null) : null;
+        if (!takeFrom(subject, want, preferUnseen)) break;
+        have += 1;
+      }
     }
     if (picked.length >= count) break;
   }
@@ -386,7 +479,7 @@ function pickQuestions(
       progressed = false;
       for (const subject of shuffle(SUBJECTS, rng)) {
         if (picked.length >= count) break;
-        if (takeFrom(subject, preferUnseen)) progressed = true;
+        if (takeFrom(subject, null, preferUnseen)) progressed = true;
       }
     }
     if (picked.length >= count) break;
@@ -451,19 +544,30 @@ export function registerDailyPretestRoutes(router: Router, deps: DailyPretestDep
   const nowFn = deps.nowFn ?? (() => Date.now());
   const rng = deps.rng ?? Math.random;
   ensureDailyPretestSchema(db);
+  registerGradePlanRoutes(router, {
+    db,
+    requireVerifiedUser,
+    logAudit,
+    getClientIp,
+    nowFn,
+    isPretestPassed: (uid, now) => getDailyPretestStatus(db, uid, now).passed,
+  });
 
   router.get('/daily-pretest/status', requireVerifiedUser(), (req: PretestRequest, res) => {
     const principal = req.verifiedPrincipal;
     if (!principal?.id) return res.status(401).json({ ok: false, error: 'กรุณาเข้าสู่ระบบก่อน' });
     const status = getDailyPretestStatus(db, principal.id, nowFn());
     const curfew = getCurfewStatus(db, principal.id, nowFn());
+    const gradePlan = getGradePlanStatus(db, principal.id, nowFn(), status.passed);
     return res.json({
       ok: true,
       ...status,
+      gradePlan,
       exempt: principal.role !== 'STUDENT',
       blocked:
         principal.role === 'STUDENT'
-          ? !curfew.unlockedTonight && (status.blocked || curfew.blocked)
+          ? gradePlan.needsGrade ||
+            (!curfew.unlockedTonight && (status.blocked || curfew.blocked))
           : false,
       curfew: {
         ...curfew,
@@ -478,6 +582,15 @@ export function registerDailyPretestRoutes(router: Router, deps: DailyPretestDep
     const now = nowFn();
     const status = getDailyPretestStatus(db, principal.id, now);
     const { settings, dateKey } = status;
+    const gradePlan = getGradePlanStatus(db, principal.id, now, status.passed);
+    if (principal.role === 'STUDENT' && gradePlan.needsGrade) {
+      return res.status(403).json({
+        ok: false,
+        error: 'กรุณาเลือกระดับชั้น ป.4 ป.5 หรือ ป.6 ก่อนทำ Daily Pretest',
+        code: 'GRADE_REQUIRED',
+        gradePlan,
+      });
+    }
 
     // Abandon any unfinished attempt from today; retake = fresh set.
     db.prepare(
@@ -504,7 +617,7 @@ export function registerDailyPretestRoutes(router: Router, deps: DailyPretestDep
       }
     }
 
-    const questions = pickQuestions(db, settings.questionCount, exclude, rng);
+    const questions = pickQuestions(db, settings.questionCount, exclude, rng, gradePlan.grade);
     if (questions.length === 0) {
       return res.status(503).json({ ok: false, error: 'คลังข้อสอบยังไม่พร้อม กรุณาลองใหม่อีกครั้ง' });
     }
@@ -523,6 +636,7 @@ export function registerDailyPretestRoutes(router: Router, deps: DailyPretestDep
       questionCount: questions.length,
       passCount: settings.passCount,
       status,
+      gradePlan,
     });
   });
 

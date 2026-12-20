@@ -463,7 +463,7 @@ export function registerBombRunRoutes(router: Router, deps: BombRunDeps): void {
     const now = Date.now();
     const pretestGate = checkDailyPretestGate(db, principal, now);
     if (pretestGate.blocked) {
-      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew, pretestGate.gradePlan));
     }
     if (rateLimited('start', principal.id, START_RATE_LIMIT_PER_MIN, now)) {
       logAudit({

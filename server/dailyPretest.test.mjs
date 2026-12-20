@@ -9,6 +9,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { registerDailyPretestRoutes } from './dailyPretest.ts';
 import { registerCurfewRoutes } from './curfew.ts';
 import { registerArenaRunRoutes } from './arenaRunRoutes.ts';
+import { setStudentGrade } from './gradePlan.ts';
 
 let passed = 0;
 let failed = 0;
@@ -87,6 +88,9 @@ const deps = {
   getClientIp: () => '127.0.0.1',
   nowFn: () => clock,
 };
+setStudentGrade(db, 'student-1', 'P6', 'test', clock);
+setStudentGrade(db, 'student-2', 'P6', 'test', clock);
+setStudentGrade(db, 'student-9', 'P6', 'test', clock);
 registerDailyPretestRoutes(router, deps);
 registerCurfewRoutes(router, deps);
 registerArenaRunRoutes(router, deps);

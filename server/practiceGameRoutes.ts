@@ -355,7 +355,7 @@ export function registerPracticeGameRoutes(router: Router, deps: PracticeGameDep
     const now = Date.now();
     const pretestGate = checkDailyPretestGate(db, principal, now);
     if (pretestGate.blocked) {
-      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew, pretestGate.gradePlan));
     }
     const recent = (hits.get(principal.id) ?? []).filter((t) => now - t < 60_000);
     if (recent.length >= RATE_LIMIT_PER_MIN) {

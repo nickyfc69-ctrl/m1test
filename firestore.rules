@@ -108,7 +108,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'username', 'email', 'displayName', 'role', 'status',
           'authProvider', 'emailVerified', 'parentalConsentAccepted', 'parentalConsentAt',
-          'createdAt', 'updatedAt', 'lastLoginAt'
+          'gradeLevel', 'createdAt', 'updatedAt', 'lastLoginAt'
         ]) &&
         isValidId(data.uid) &&
         data.uid == uid &&
@@ -122,6 +122,7 @@ service cloud.firestore {
         data.emailVerified is bool &&
         data.parentalConsentAccepted is bool &&
         (!('parentalConsentAt' in data) || (data.parentalConsentAt is string && data.parentalConsentAt.size() <= 64)) &&
+        (!('gradeLevel' in data) || data.gradeLevel in ['P4', 'P5', 'P6']) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp &&
         data.lastLoginAt is timestamp;

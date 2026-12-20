@@ -26,6 +26,8 @@ import {
 import { DEPLOYMENT_OWNER_EMAIL } from '../lib/firebaseClient';
 import { APP_BRAND_NAME } from '../lib/appVersion';
 import { GoogleSignInButton } from '../components/GoogleSignInButton';
+import { GradePicker } from '../components/GradeCountdownCard';
+import { savePendingGrade, type GradeLevel } from '../lib/gradePlanClient';
 
 interface AuthViewProps {
   initialPendingState?: PersistentAuthResult | null;
@@ -63,6 +65,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [regDisplayName, setRegDisplayName] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [parentalConsent, setParentalConsent] = useState(false);
+  const [regGrade, setRegGrade] = useState<GradeLevel | null>(null);
 
   // Recovery form
   const [resetEmail, setResetEmail] = useState('');
@@ -107,6 +110,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
   };
 
   const handleGoogleUserLogin = async (autoClaimOwner = false) => {
+    if (tab === 'register' && regRole === 'STUDENT' && !regGrade && !autoClaimOwner) {
+      setError('กรุณาเลือกระดับชั้น ป.4 ป.5 หรือ ป.6 ก่อนสมัคร');
+      return;
+    }
+    if (tab === 'register' && regRole === 'STUDENT' && regGrade) savePendingGrade(regGrade);
     setError(null);
     setNotice(null);
     setBusy(true);
@@ -115,6 +123,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         role: tab === 'register' ? regRole : 'STUDENT',
         rememberMe,
         parentalConsentAccepted: tab === 'register' ? (regRole === 'PARENT' ? true : parentalConsent) : true,
+        gradeLevel: tab === 'register' && regRole === 'STUDENT' ? regGrade ?? undefined : undefined,
         autoClaimOwnerBootstrap: autoClaimOwner,
       });
       handleAuthResult(res);
@@ -127,6 +136,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (regRole === 'STUDENT' && !regGrade) {
+      setError('กรุณาเลือกระดับชั้น ป.4 ป.5 หรือ ป.6 ก่อนสมัคร');
+      return;
+    }
+    if (regRole === 'STUDENT' && regGrade) savePendingGrade(regGrade);
     setError(null);
     setNotice(null);
     setBusy(true);
@@ -138,6 +152,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         password: regPassword,
         role: regRole,
         parentalConsentAccepted: regRole === 'PARENT' ? true : parentalConsent,
+        gradeLevel: regRole === 'STUDENT' ? regGrade ?? undefined : undefined,
       });
       handleAuthResult(res);
     } catch (err) {
@@ -550,6 +565,20 @@ export const AuthView: React.FC<AuthViewProps> = ({
               </div>
 
               {regRole === 'STUDENT' && (
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    ระดับชั้นของเด็ก <span className="text-rose-600">*</span> (บังคับเลือก)
+                  </label>
+                  <div className="mt-1.5">
+                    <GradePicker value={regGrade} onChange={setRegGrade} disabled={busy} />
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    ใช้คำนวณวันนับถอยหลังสอบเข้า ม.1 แผนฝึกประจำวัน และระดับข้อ Daily Pretest
+                  </p>
+                </div>
+              )}
+
+              {regRole === 'STUDENT' && (
                 <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
                   <input
                     type="checkbox"
@@ -566,7 +595,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
               <div className="flex flex-col items-center gap-1.5 rounded-lg border border-slate-100 bg-slate-50/70 p-3">
                 <GoogleSignInButton
                   onClick={() => void handleGoogleUserLogin(false)}
-                  disabled={busy || (regRole === 'STUDENT' && !parentalConsent)}
+                  disabled={busy || (regRole === 'STUDENT' && (!parentalConsent || !regGrade))}
                   label={`สมัครด้วย Google (${regRole})`}
                 />
               </div>
@@ -627,7 +656,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
               <button
                 type="submit"
-                disabled={busy}
+                disabled={busy || (regRole === 'STUDENT' && !regGrade)}
                 className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#0F4C81] px-4 py-2 text-sm font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50"
               >
                 <UserPlus className="h-4 w-4" />

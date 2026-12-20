@@ -1904,7 +1904,7 @@ export function createSecureExamRouter(
       // pretest before starting any other exam (in-progress exams finish).
       const pretestGate = checkDailyPretestGate(db, principal);
       if (pretestGate.blocked) {
-        return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+        return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew, pretestGate.gradePlan));
       }
       const tampered = detectClientTamperFields(req.body);
       if (tampered.length > 0) {

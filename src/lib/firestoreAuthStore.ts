@@ -93,7 +93,10 @@ interface PendingSignupMeta {
   displayName: string;
   role: 'STUDENT' | 'PARENT';
   parentalConsentAccepted: boolean;
+  gradeLevel?: 'P4' | 'P5' | 'P6';
 }
+
+const GRADE_LABEL: Record<string, string> = { P4: 'ป.4', P5: 'ป.5', P6: 'ป.6' };
 
 export interface PersistentAuthResult {
   user: AuthUser | null;
@@ -311,13 +314,13 @@ function mapDocToAuthUser(id: string, data: Record<string, unknown>): AuthUser {
   };
 }
 
-function buildDefaultStudentStateDoc(uid: string, displayName: string) {
+function buildDefaultStudentStateDoc(uid: string, displayName: string, gradeLevel?: string) {
   const todayBkk = getBangkokDateKey();
   return {
     ownerUid: uid,
     profile: {
       name: displayName.slice(0, 80) || 'นักเรียน ป.6',
-      grade: 'ป.6',
+      grade: GRADE_LABEL[gradeLevel ?? ''] ?? 'ป.6',
       targetSchool: 'โรงเรียนเตรียมอุดมศึกษาพัฒนาการ / ห้องเรียนพิเศษ Gifted',
       dailyGoalQuestions: 15,
     },
@@ -463,6 +466,7 @@ export async function resolveFirebaseUserProfile(
     parentalConsentAccepted?: boolean;
     authProvider?: 'google' | 'password';
     autoClaimOwnerBootstrap?: boolean;
+    gradeLevel?: 'P4' | 'P5' | 'P6';
   }
 ): Promise<PersistentAuthResult> {
   const uid = fbUser.uid;
@@ -612,6 +616,8 @@ export async function resolveFirebaseUserProfile(
     signupDefaults?.username || pending?.username || email.split('@')[0] || uid,
     uid
   );
+  const gradeLevel =
+    safeRole === 'STUDENT' ? signupDefaults?.gradeLevel ?? pending?.gradeLevel : undefined;
   const providerId = fbUser.providerData.some((p) => p.providerId === 'google.com')
     ? 'google'
     : signupDefaults?.authProvider || 'password';
@@ -630,6 +636,7 @@ export async function resolveFirebaseUserProfile(
       emailVerified: false,
       parentalConsentAccepted: true,
       parentalConsentAt: nowIso,
+      ...(gradeLevel ? { gradeLevel } : {}),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
       lastLoginAt: serverTimestamp(),
@@ -665,12 +672,16 @@ export async function resolveFirebaseUserProfile(
     emailVerified: true,
     parentalConsentAccepted: true,
     parentalConsentAt: nowIso,
+    ...(gradeLevel ? { gradeLevel } : {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
     lastLoginAt: serverTimestamp(),
   };
   batch.set(userRef, newUserDoc);
-  batch.set(doc(firestoreDb, 'student_states', uid), buildDefaultStudentStateDoc(uid, displayName));
+  batch.set(
+    doc(firestoreDb, 'student_states', uid),
+    buildDefaultStudentStateDoc(uid, displayName, gradeLevel)
+  );
 
   try {
     await batch.commit();
@@ -834,7 +845,17 @@ export async function signInGooglePersistent(options: {
   rememberMe?: boolean;
   parentalConsentAccepted?: boolean;
   autoClaimOwnerBootstrap?: boolean;
+  gradeLevel?: 'P4' | 'P5' | 'P6';
 }): Promise<PersistentAuthResult> {
+  if (options.role === 'STUDENT' && options.gradeLevel) {
+    savePendingSignupMeta({
+      username: '',
+      displayName: '',
+      role: 'STUDENT',
+      parentalConsentAccepted: true,
+      gradeLevel: options.gradeLevel,
+    });
+  }
   try {
     await setPersistence(
       firebaseAuth,
@@ -848,6 +869,7 @@ export async function signInGooglePersistent(options: {
       parentalConsentAccepted: options.parentalConsentAccepted ?? true,
       authProvider: 'google',
       autoClaimOwnerBootstrap: options.autoClaimOwnerBootstrap,
+      gradeLevel: options.gradeLevel,
     });
   } catch (err) {
     throw new Error(mapFirebaseError(err));
@@ -861,7 +883,11 @@ export async function registerEmailPasswordPersistent(payload: {
   password: string;
   role: 'STUDENT' | 'PARENT';
   parentalConsentAccepted: boolean;
+  gradeLevel?: 'P4' | 'P5' | 'P6';
 }): Promise<PersistentAuthResult> {
+  if (payload.role === 'STUDENT' && !payload.gradeLevel) {
+    throw new Error('กรุณาเลือกระดับชั้น ป.4 ป.5 หรือ ป.6 ก่อนสมัครบัญชีนักเรียน');
+  }
   if (payload.role === 'STUDENT' && !payload.parentalConsentAccepted) {
     throw new Error('กรุณายืนยันความยินยอมจากผู้ปกครอง (Parental Consent) ก่อนสมัครบัญชีนักเรียน');
   }
@@ -877,6 +903,7 @@ export async function registerEmailPasswordPersistent(payload: {
     displayName: payload.displayName || payload.username,
     role: payload.role,
     parentalConsentAccepted: true,
+    gradeLevel: payload.gradeLevel,
   });
 
   try {
@@ -901,6 +928,7 @@ export async function registerEmailPasswordPersistent(payload: {
       role: payload.role,
       parentalConsentAccepted: true,
       authProvider: 'password',
+      gradeLevel: payload.gradeLevel,
     });
   } catch (err) {
     clearPendingSignupMeta();

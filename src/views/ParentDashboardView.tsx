@@ -34,6 +34,7 @@ import {
 } from 'recharts';
 import { AppDatabase, SUBJECT_MAP, StudentProfile, TOPIC_MASTERY_LABELS } from '../types/exam';
 import { CurfewParentPanel } from '../components/DailyPretestGate';
+import { ParentGradeCountdownPanel } from '../components/GradeCountdownCard';
 import { AuthUser, LinkedChildSummary } from '../types/auth';
 import {
   computePerformanceAnalytics,
@@ -419,6 +420,7 @@ export const ParentDashboardView: React.FC<ParentDashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {isParentRole && <ParentGradeCountdownPanel />}
       {isParentRole && <CurfewParentPanel />}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>

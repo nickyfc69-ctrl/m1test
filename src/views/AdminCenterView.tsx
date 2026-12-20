@@ -90,6 +90,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { AcademicQualityControlPanel } from '../components/AcademicQualityControlPanel';
 import { MasteryPolicyConfigPanel } from '../components/MasteryPolicyConfigPanel';
 import { CurfewAdminSettings, DailyPretestAdminSettings } from '../components/DailyPretestGate';
+import { AdminGradePlanSettings } from '../components/GradeCountdownCard';
 import { QuestionImportModal } from '../components/QuestionImportModal';
 import { AdminActivityMonitorPanel } from '../components/AdminActivityMonitorPanel';
 import {
@@ -2096,6 +2097,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       {tab === 'maintenance' && (
         <div className="space-y-6">
           <DailyPretestAdminSettings />
+          <AdminGradePlanSettings />
           <CurfewAdminSettings />
           {/* Watchdog & Auto-Repair */}
           <div className="rounded-xl border border-slate-200 bg-white p-6">

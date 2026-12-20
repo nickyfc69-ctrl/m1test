@@ -155,6 +155,11 @@ import {
   useDailyPretestStatus,
 } from './components/DailyPretestGate';
 import { AccountSecurityView } from './views/AccountSecurityView';
+import {
+  GradeCountdownCard,
+  GradeSelectModal,
+  useGradePlan,
+} from './components/GradeCountdownCard';
 import { GameArenaView } from './views/GameArenaView';
 
 const ADMIN_CLOUD_CONFIG_KEY = 'smart_m1_admin_cloud_config_v3';
@@ -2113,6 +2118,9 @@ export default function App() {
     Boolean(authUser && authUser.role === 'STUDENT')
   );
   const dailyPretestBlocked = Boolean(dailyPretestStatus?.blocked);
+  const { plan: gradePlan, refresh: refreshGradePlan, setPlan: setGradePlan } = useGradePlan(
+    Boolean(authUser && authUser.role === 'STUDENT')
+  );
   const GATED_MODULES: ModuleKey[] = [
     'game_arena',
     'exam_center',
@@ -2581,6 +2589,18 @@ export default function App() {
             />
           ) : (
             <>
+              {authUser.role === 'STUDENT' && (
+                <GradeSelectModal
+                  plan={gradePlan}
+                  onDone={(p) => {
+                    setGradePlan(p);
+                    refreshDailyPretest();
+                  }}
+                />
+              )}
+              {authUser.role === 'STUDENT' && activeModule === 'dashboard' && (
+                <GradeCountdownCard plan={gradePlan} />
+              )}
               {authUser.role === 'STUDENT' && activeModule !== 'daily_pretest' && (
                 <DailyPretestBanner
                   status={dailyPretestStatus}

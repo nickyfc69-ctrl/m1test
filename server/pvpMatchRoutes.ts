@@ -848,7 +848,7 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
     const principal = req.verifiedPrincipal!;
     const pretestGate = checkDailyPretestGate(db, principal);
     if (pretestGate.blocked) {
-      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew, pretestGate.gradePlan));
     }
     const body = (req.body ?? {}) as Record<string, unknown>;
     const mode = body.mode as PvpMode;
@@ -1022,7 +1022,7 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
     if (match.mode === '1v1' && match.status === 'waiting' && principal.id !== match.host_uid) {
       const pretestGate = checkDailyPretestGate(db, principal, now);
       if (pretestGate.blocked) {
-        return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+        return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew, pretestGate.gradePlan));
       }
       const activeHumans = getPlayers(match.id).filter((p) => !p.is_bot && !p.left_flag).length;
       if (activeHumans >= 2) return fail(res, 409, 'Room is full');
@@ -1053,7 +1053,7 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
     if (match.status === 'finished') return fail(res, 409, 'Match already finished');
     const pretestGate = checkDailyPretestGate(db, principal, now);
     if (pretestGate.blocked) {
-      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew, pretestGate.gradePlan));
     }
     const activeHumans = getPlayers(match.id).filter((p) => !p.is_bot && !p.left_flag);
     if (match.mode !== '1v1' || activeHumans.length !== 2) {

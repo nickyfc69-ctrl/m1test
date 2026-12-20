@@ -13,6 +13,7 @@ import {
 } from './arenaRunRoutes.ts';
 import { ARENA_MATCH_DECKS } from './arenaMatchDecks.ts';
 import { grantEconomyReward } from './economyRoutes.ts';
+import { setStudentGrade } from './gradePlan.ts';
 
 let passed = 0;
 let failed = 0;
@@ -75,6 +76,7 @@ registerArenaRunRoutes(router, {
   requireVerifiedUser: () => (req, res, next) => {
     const uid = req.headers['x-test-uid'];
     if (!uid) return res.status(401).json({ error: 'no uid' });
+    try { setStudentGrade(db, uid, 'P6', 'test', clock); } catch {}
     req.verifiedPrincipal = {
       id: uid,
       role: 'STUDENT',

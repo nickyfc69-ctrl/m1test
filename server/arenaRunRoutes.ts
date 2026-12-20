@@ -1082,7 +1082,7 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
     const now = nowFn();
     const pretestGate = checkDailyPretestGate(db, principal, now);
     if (pretestGate.blocked) {
-      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew));
+      return res.status(403).json(dailyPretestBlockedBody(pretestGate.status, pretestGate.curfew, pretestGate.gradePlan));
     }
     if (rateLimited(principal.id, 'arena-start', START_RATE_PER_MIN, now)) {
       return fail(res, 429, 'เริ่มรอบถี่เกินไป กรุณารอสักครู่');
