@@ -429,7 +429,7 @@ export function buildV21English80(): CompactQuestionSeed[] {
       correct: 'were',
       distractors: ['am', 'will be', 'had been'],
       explanation: 'If-Clause แบบที่ 2 (สมมติตรงข้ามความจริงในปัจจุบัน): If + S + V2 (สำหรับ verb to be ใช้ were กับทุกประธาน), S + would + V1',
-      hint: 'ประโยคสมมติที่เป็นไปไม่ได้ในปัจจุบัน ใช้ were กับทุกประธานในภาษาเขียนมาตรฐาน',
+      hint: 'ประโยคสมมติที่เป็นไปไม่ได้ในปัจจุบัน กริยา be จะใช้รูปอดีตพิเศษรูปเดียวกันกับทุกประธาน',
     },
     {
       topic: 'Conditionals',
@@ -561,7 +561,7 @@ export function buildV21English80(): CompactQuestionSeed[] {
       correct: 'could',
       distractors: ['can', 'will', 'may'],
       explanation: 'โครงสร้าง S + wish + S + Past Simple (could/were/V2) ใช้แสดงความปรารถนาที่ไม่เป็นจริงในปัจจุบัน',
-      hint: 'หลัง wish ให้ถอยกริยาช่วยจาก can เป็นรูปอดีต could',
+      hint: 'หลัง wish ให้ถอยกริยาช่วยบอกความสามารถจากรูปปัจจุบันไปเป็นรูปอดีต',
     },
     {
       topic: 'Cloze & Connectors',
@@ -687,7 +687,7 @@ export function buildV21English80(): CompactQuestionSeed[] {
       correct: 'can’t',
       distractors: ['must', 'might', 'should'],
       explanation: 'เมื่อมั่นใจว่า "เป็นไปไม่ได้แน่นอน" จากหลักฐานที่มี ใช้ can’t (mustn’t ใช้กับการห้าม ไม่ใช้กับการคาดเดา)',
-      hint: 'คาดเดาว่า "ต้องไม่ใช่แน่ๆ" ใช้ can’t',
+      hint: 'คาดเดาว่า "ต้องไม่ใช่แน่ ๆ" ใช้กริยาช่วยแสดงความเป็นไปไม่ได้ในรูปปฏิเสธ',
     },
     {
       topic: 'Picture & Notice Comprehension',
@@ -862,7 +862,7 @@ export function buildV21English80(): CompactQuestionSeed[] {
       correct: 'than',
       distractors: ['when', 'that', 'then'],
       explanation: 'โครงสร้างคู่ตายตัว: No sooner ... than ... (พอ...ปุ๊บ ก็...ปั๊บ) ส่วน Hardly / Scarcely คู่กับ when',
-      hint: 'No sooner คู่กับ than เสมอ (เปรียบเทียบเหมือนขั้นกว่า -er + than)',
+      hint: 'โครงสร้าง No sooner ... ใช้คำเชื่อมเปรียบเทียบขั้นกว่าแบบเดียวกับคำลงท้าย -er',
     },
     {
       topic: 'Vocabulary',
