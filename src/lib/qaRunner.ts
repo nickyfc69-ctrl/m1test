@@ -442,17 +442,21 @@ export async function runLiveAutomatedQASuite(db: AppDatabase): Promise<QATestIt
     });
   }
 
-  // QA-14: Direct Apps Script Project Creation (Honest Platform Scope Check)
+  // QA-14: Direct Apps Script Project Creation via Apps Script API
   {
     const t0 = performance.now();
+    const deployed = Boolean(db.cloud.appsScriptProjectUrl && db.cloud.appsScriptWebAppUrl);
     results.push({
       id: 'QA-14',
       phase: 'Apps Script API',
-      name: 'สร้างโปรเจกต์บน script.google.com โดยตรงผ่าน API',
-      status: 'BLOCKED',
+      name: 'สร้างโปรเจกต์และ deploy Web App บน script.google.com โดยตรงผ่าน API',
+      status: deployed ? 'PASS' : 'BLOCKED',
       durationMs: Math.round(performance.now() - t0),
-      evidence:
-        'OAuth scope ของระบบจำกัดเฉพาะ drive.file และ spreadsheets (ไม่มี script.projects) — ใช้แพ็กเกจ GAS ZIP + install.sh ที่อัปโหลดขึ้น Drive แทน',
+      evidence: deployed
+        ? `Project=${db.cloud.appsScriptProjectUrl}, WebApp=${db.cloud.appsScriptWebAppUrl}, Version=${db.cloud.appsScriptVersion}`
+        : db.cloud.appsScriptError
+          ? `deploy อัตโนมัติไม่สำเร็จ: ${db.cloud.appsScriptError} — ใช้แพ็กเกจ GAS ZIP + install.sh แทนได้`
+          : 'ยังไม่ได้ deploy — กดติดตั้งระบบคลาวด์อัตโนมัติใน Admin Center (ต้องอนุญาต scope script.projects + script.deployments และเปิด Apps Script API)',
     });
   }
 

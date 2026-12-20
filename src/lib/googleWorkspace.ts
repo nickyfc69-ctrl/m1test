@@ -1,6 +1,7 @@
 import { AppDatabase, BackupSnapshot, CloudProvisionState } from '../types/exam';
 import { CloudUserMetadataPayload } from '../types/auth';
 import { buildSourceCodeZipBlob } from './gasPackageBuilder';
+import { deployAppsScriptProject } from './appsScriptDeploy';
 import {
   ScopeInspectionResult,
   WORKSPACE_SCOPES,
@@ -83,7 +84,7 @@ async function googleApiFetch(url: string, token: string, init?: RequestInit) {
     if (isInsufficientScopeResponse(res.status, safeText)) {
       clearCachedAccessToken();
       throw new InsufficientScopeError(
-        `สิทธิ์การเข้าถึงไม่เพียงพอ (HTTP ${res.status}): กรุณาอนุญาตสิทธิ์ Google Drive (drive.file) และ Google Sheets (spreadsheets) ใหม่อีกครั้ง`,
+        `สิทธิ์การเข้าถึงไม่เพียงพอ (HTTP ${res.status}): กรุณาอนุญาตสิทธิ์ Google Drive (drive.file), Google Sheets (spreadsheets) และ Apps Script (script.projects, script.deployments) ใหม่อีกครั้งโดยติ๊กทุกช่อง`,
         [...WORKSPACE_SCOPES],
         res.status
       );
@@ -187,7 +188,7 @@ export async function verifyWorkspaceApiAccess(
     driveApiVerified,
     sheetsApiVerified,
     missingScopes: [],
-    message: 'ยืนยันสิทธิ์ Drive API (drive.file) และ Sheets API (spreadsheets) เรียบร้อยแล้ว',
+    message: 'ยืนยันสิทธิ์ Drive API (drive.file), Sheets API (spreadsheets) และ Apps Script (script.projects, script.deployments) เรียบร้อยแล้ว',
   };
 }
 
@@ -803,7 +804,7 @@ export async function runAutomatedCloudProvisioning(
   db: AppDatabase,
   onProgress: (p: ProvisionProgress) => void
 ): Promise<CloudProvisionState> {
-  const totalSteps = 5;
+  const totalSteps = 6;
 
   // Preflight: validate granted scopes + Drive/Sheets API access BEFORE Step 1
   onProgress({
@@ -879,8 +880,62 @@ export async function runAutomatedCloudProvisioning(
     detail: uploadedZip.id,
   });
 
-  onProgress({ step: 5, totalSteps, label: 'ยืนยันความสมบูรณ์และบันทึกจุดอ้างอิงคลาวด์', status: 'running' });
+  // Step 5: automatic Apps Script project + web-app deployment.
+  // Failure here does not roll back Drive/Sheets/ZIP; it is recorded
+  // honestly and the ZIP + install.sh fallback remains available.
+  onProgress({
+    step: 5,
+    totalSteps,
+    label: db.cloud.appsScriptId
+      ? 'อัปเดตโปรเจกต์ Google Apps Script เดิมและ deploy เวอร์ชันใหม่'
+      : 'สร้างโปรเจกต์ Google Apps Script และ deploy Web App อัตโนมัติ',
+    status: 'running',
+  });
+  let appsScriptFields: Partial<CloudProvisionState> = {
+    appsScriptId: db.cloud.appsScriptId ?? null,
+    appsScriptProjectUrl: db.cloud.appsScriptProjectUrl ?? null,
+    appsScriptWebAppUrl: db.cloud.appsScriptWebAppUrl ?? null,
+    appsScriptDeploymentId: db.cloud.appsScriptDeploymentId ?? null,
+    appsScriptVersion: db.cloud.appsScriptVersion ?? null,
+    appsScriptDeployedAt: db.cloud.appsScriptDeployedAt ?? null,
+    appsScriptError: null,
+  };
+  try {
+    const deployed = await deployAppsScriptProject(token, db.cloud.appsScriptId);
+    appsScriptFields = {
+      appsScriptId: deployed.scriptId,
+      appsScriptProjectUrl: deployed.projectUrl,
+      appsScriptWebAppUrl: deployed.webAppUrl,
+      appsScriptDeploymentId: deployed.deploymentId,
+      appsScriptVersion: deployed.versionNumber,
+      appsScriptDeployedAt: deployed.deployedAt,
+      appsScriptError: deployed.webAppUrl
+        ? null
+        : 'deploy สำเร็จแต่ API ไม่ได้คืน Web App URL — เปิดโปรเจกต์เพื่อตรวจ deployment',
+    };
+    onProgress({
+      step: 5,
+      totalSteps,
+      label: deployed.createdProject
+        ? 'สร้างโปรเจกต์ Apps Script และ deploy Web App สำเร็จ'
+        : 'อัปเดตโปรเจกต์ Apps Script เดิมและ deploy เวอร์ชันใหม่สำเร็จ (ไม่สร้างซ้ำ)',
+      status: 'done',
+      detail: deployed.webAppUrl ?? deployed.projectUrl,
+    });
+  } catch (err) {
+    const msg = redactSensitiveTokens(err instanceof Error ? err.message : String(err));
+    appsScriptFields = { ...appsScriptFields, appsScriptError: msg };
+    onProgress({
+      step: 5,
+      totalSteps,
+      label: `deploy Apps Script อัตโนมัติไม่สำเร็จ: ${msg}`,
+      status: 'error',
+    });
+  }
+
+  onProgress({ step: 6, totalSteps, label: 'ยืนยันความสมบูรณ์และบันทึกจุดอ้างอิงคลาวด์', status: 'running' });
   const result: CloudProvisionState = {
+    ...appsScriptFields,
     driveFolderId: folder.id,
     driveFolderUrl: `https://drive.google.com/drive/folders/${folder.id}`,
     spreadsheetId: sheet.id,
@@ -892,7 +947,7 @@ export async function runAutomatedCloudProvisioning(
     installRuns: (db.cloud.installRuns || 0) + 1,
     userEmail,
   };
-  onProgress({ step: 5, totalSteps, label: 'ติดตั้งและตรวจสอบระบบคลาวด์เสร็จสมบูรณ์', status: 'done' });
+  onProgress({ step: 6, totalSteps, label: 'ติดตั้งและตรวจสอบระบบคลาวด์เสร็จสมบูรณ์', status: 'done' });
   return result;
 }
 

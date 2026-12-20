@@ -1037,6 +1037,13 @@ export interface CloudProvisionState {
   spreadsheetUrl: string | null;
   sourceZipFileId: string | null;
   sourceZipUrl: string | null;
+  appsScriptId?: string | null;
+  appsScriptProjectUrl?: string | null;
+  appsScriptWebAppUrl?: string | null;
+  appsScriptDeploymentId?: string | null;
+  appsScriptVersion?: number | null;
+  appsScriptDeployedAt?: string | null;
+  appsScriptError?: string | null;
   lastSyncedAt: string | null;
   installedVersion: string;
   installRuns: number;

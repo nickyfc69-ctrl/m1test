@@ -1052,7 +1052,7 @@ export default function App() {
       'SUCCESS',
       'Auth',
       'GOOGLE_AUTHORIZED',
-      `${actionLabel}: ยืนยันตัวตนและสิทธิ์ Drive/Sheets API สำเร็จ (${user.email})`
+      `${actionLabel}: ยืนยันตัวตนและสิทธิ์ Drive/Sheets/Apps Script API สำเร็จ (${user.email})`
     );
     return { authorized: true, token, user };
   };

@@ -273,6 +273,11 @@ export function generateAppsScriptManifest(): string {
       dependencies: {},
       exceptionLogging: 'STACKDRIVER',
       runtimeVersion: 'V8',
+      oauthScopes: [
+        'https://www.googleapis.com/auth/spreadsheets',
+        'https://www.googleapis.com/auth/drive',
+        'https://www.googleapis.com/auth/script.container.ui',
+      ],
       webapp: {
         executeAs: 'USER_DEPLOYING',
         access: 'ANYONE_ANONYMOUS',

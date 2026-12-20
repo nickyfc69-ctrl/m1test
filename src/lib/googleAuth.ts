@@ -8,10 +8,14 @@ import {
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
 
-// Minimum required OAuth scopes (strictly least-privilege, no full Drive access)
+// OAuth scopes for the ADMIN cloud-install flow only (Drive/Sheets
+// provisioning + automatic Apps Script deployment). Students never request
+// these; the token lives in memory only.
 export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
   'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/script.projects',
+  'https://www.googleapis.com/auth/script.deployments',
 ] as const;
 
 export type WorkspaceScope = (typeof WORKSPACE_SCOPES)[number];
@@ -23,6 +27,8 @@ export interface ScopeInspectionResult {
   missingScopes: WorkspaceScope[];
   hasDriveFile: boolean;
   hasSpreadsheets: boolean;
+  hasScriptProjects: boolean;
+  hasScriptDeployments: boolean;
   allRequiredGranted: boolean;
   expiresInSec: number | null;
   tokenInfoReachable: boolean;
@@ -92,6 +98,8 @@ export async function inspectAccessTokenScopes(token: string): Promise<ScopeInsp
         missingScopes: [...WORKSPACE_SCOPES],
         hasDriveFile: false,
         hasSpreadsheets: false,
+        hasScriptProjects: false,
+        hasScriptDeployments: false,
         allRequiredGranted: false,
         expiresInSec: null,
         tokenInfoReachable: true,
@@ -108,10 +116,19 @@ export async function inspectAccessTokenScopes(token: string): Promise<ScopeInsp
       grantedScopes.includes('https://www.googleapis.com/auth/drive.file') ||
       grantedScopes.includes('https://www.googleapis.com/auth/drive');
     const hasSpreadsheets = grantedScopes.includes('https://www.googleapis.com/auth/spreadsheets');
+    const hasScriptProjects = grantedScopes.includes(
+      'https://www.googleapis.com/auth/script.projects'
+    );
+    const hasScriptDeployments =
+      grantedScopes.includes('https://www.googleapis.com/auth/script.deployments') ||
+      hasScriptProjects;
 
     const missingScopes: WorkspaceScope[] = [];
     if (!hasDriveFile) missingScopes.push('https://www.googleapis.com/auth/drive.file');
     if (!hasSpreadsheets) missingScopes.push('https://www.googleapis.com/auth/spreadsheets');
+    if (!hasScriptProjects) missingScopes.push('https://www.googleapis.com/auth/script.projects');
+    if (!hasScriptDeployments)
+      missingScopes.push('https://www.googleapis.com/auth/script.deployments');
 
     const expiresNum = Number(data.expires_in);
     return {
@@ -121,6 +138,8 @@ export async function inspectAccessTokenScopes(token: string): Promise<ScopeInsp
       missingScopes,
       hasDriveFile,
       hasSpreadsheets,
+      hasScriptProjects,
+      hasScriptDeployments,
       allRequiredGranted: missingScopes.length === 0,
       expiresInSec: Number.isFinite(expiresNum) ? expiresNum : null,
       tokenInfoReachable: true,
@@ -133,6 +152,8 @@ export async function inspectAccessTokenScopes(token: string): Promise<ScopeInsp
       missingScopes: [...WORKSPACE_SCOPES],
       hasDriveFile: false,
       hasSpreadsheets: false,
+      hasScriptProjects: false,
+      hasScriptDeployments: false,
       allRequiredGranted: false,
       expiresInSec: null,
       tokenInfoReachable: false,
@@ -196,7 +217,7 @@ async function performPopupAuthorization(options?: {
     const result = await signInWithPopup(auth, freshProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
-      throw new Error('ไม่สามารถรับโทเค็นสิทธิ์ Google Drive และ Google Sheets ได้');
+      throw new Error('ไม่สามารถรับโทเค็นสิทธิ์ Google Drive, Google Sheets และ Apps Script ได้');
     }
 
     const token = credential.accessToken;

@@ -514,7 +514,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     const res = await onGoogleReauthorize();
     if (!res.authorized || !res.token) {
       setProvisionError(
-        'ยังไม่ได้รับสิทธิ์ Google Drive (drive.file) และ Google Sheets (spreadsheets) ครบถ้วน กรุณาติ๊กเลือกช่องอนุญาตสิทธิ์ทั้งสองรายการในหน้าต่าง Google Consent'
+        'ยังไม่ได้รับสิทธิ์ครบทั้ง 4 รายการ (drive.file, spreadsheets, script.projects, script.deployments) กรุณาติ๊กเลือกช่องอนุญาตสิทธิ์ทุกช่องในหน้าต่าง Google Consent'
       );
       setNeedsReauthForResume(true);
       return;
@@ -529,7 +529,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
     if (!isAuthorized || !accessToken) {
       setNeedsReauthForResume(true);
       setProvisionError(
-        'บัญชียังไม่ได้รับสิทธิ์ Drive/Sheets ครบถ้วน กดปุ่ม "ขออนุญาตสิทธิ์และติดตั้งต่ออัตโนมัติ" เพื่ออนุญาตและเริ่มติดตั้งต่อทันที'
+        'บัญชียังไม่ได้รับสิทธิ์ Drive/Sheets/Apps Script ครบถ้วน กดปุ่ม "ขออนุญาตสิทธิ์และติดตั้งต่ออัตโนมัติ" เพื่ออนุญาตและเริ่มติดตั้งต่อทันที'
       );
       return;
     }
@@ -538,11 +538,12 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       description:
         'ระบบจะดำเนินการแบบ Idempotent (ติดตั้งซ้ำได้โดยไม่สร้างข้อมูลซ้ำ) บนบัญชี Google ของคุณดังรายการต่อไปนี้:',
       details: [
-        'ยืนยันสิทธิ์ Drive API (drive.file) และ Sheets API (spreadsheets) ก่อนดำเนินการ',
+        'ยืนยันสิทธิ์ Drive API (drive.file), Sheets API (spreadsheets) และ Apps Script (script.projects, script.deployments) ก่อนดำเนินการ',
         'ค้นหาหรือสร้างโฟลเดอร์ Google Drive ชื่อ "SMART_M1_EXAM_MASTER_V2.0"',
         'ค้นหาหรือสร้าง Google Spreadsheet ชื่อ "SMART_M1_EXAM_MASTER_V2_DB" พร้อม 9 แท็บฐานข้อมูล (V3.0)',
         `นำเข้าและซิงก์ข้อสอบทั้งหมด ${db.questions.length} ข้อ, ประวัติการสอบ ${db.history.length} รายการ และข้อมูลแผน 90 วัน`,
         'สร้างและอัปโหลดไฟล์ SMART_M1_EXAM_MASTER_V2.0.zip (Apps Script Package) ขึ้น Google Drive',
+        'สร้างหรืออัปเดตโปรเจกต์ Google Apps Script เดิม (ไม่สร้างซ้ำ) อัปโหลดโค้ด สร้างเวอร์ชัน และ deploy Web App อัตโนมัติ',
       ],
       confirmLabel: 'เริ่มติดตั้งระบบคลาวด์อัตโนมัติ',
       action: () => executeProvisioning(accessToken, googleUser?.email ?? null),
@@ -675,7 +676,8 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
       `- Google Sheets URL: ${db.cloud.spreadsheetUrl ?? 'BLOCKED (ยังไม่ได้เชื่อมต่อและรัน Cloud Provisioning)'}`,
       `- Google Drive Folder URL: ${db.cloud.driveFolderUrl ?? 'BLOCKED (ยังไม่ได้เชื่อมต่อและรัน Cloud Provisioning)'}`,
       `- Source Code ZIP (Drive): ${db.cloud.sourceZipUrl ?? 'พร้อมดาวน์โหลดจากเครื่อง (SMART_M1_EXAM_MASTER_V2.0.zip)'}`,
-      `- Apps Script Project URL: BLOCKED (Google OAuth policy ไม่เปิด scope script.projects — ใช้แพ็กเกจ GAS ZIP + install.sh ในการนำเข้า)`,
+      `- Apps Script Project URL: ${db.cloud.appsScriptProjectUrl ?? 'ยังไม่ได้ deploy — กดติดตั้งระบบคลาวด์อัตโนมัติ (หรือใช้แพ็กเกจ GAS ZIP + install.sh)'}`,
+      `- Apps Script Web App URL: ${db.cloud.appsScriptWebAppUrl ?? (db.cloud.appsScriptError ? `deploy ไม่สำเร็จ: ${db.cloud.appsScriptError}` : 'ยังไม่ได้ deploy')}`,
       ``,
       `## 2. Live Automated QA Test Report`,
       ...results.map(
@@ -1665,7 +1667,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
                 <h2 className="text-base font-semibold text-slate-900">
-                  1. สถานะการยืนยันตัวตนและสิทธิ์ Google Drive & Sheets (OAuth Scope Check)
+                  1. สถานะการยืนยันตัวตนและสิทธิ์ Google Drive, Sheets & Apps Script (OAuth Scope Check)
                 </h2>
                 <p className="mt-1 text-xs text-slate-600">
                   ตรวจสอบสิทธิ์ที่ได้รับจริงจาก Google ก่อนติดตั้งทุกครั้ง · เก็บโทเค็นเฉพาะในหน่วยความจำและไม่บันทึกหรือแสดงโทเค็น
@@ -1689,7 +1691,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                         className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#0F4C81] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0B3A63] disabled:opacity-50 whitespace-nowrap"
                       >
                         <ShieldCheck className="h-4 w-4" />
-                        {isSigningIn ? 'กำลังขออนุญาตสิทธิ์...' : 'ขออนุญาตสิทธิ์ Drive & Sheets'}
+                        {isSigningIn ? 'กำลังขออนุญาตสิทธิ์...' : 'ขออนุญาตสิทธิ์ Drive, Sheets & Apps Script'}
                       </button>
                     )}
                     <button
@@ -1728,14 +1730,14 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
 
               <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
                 <div className="font-semibold text-slate-700">
-                  2) Authorized (สิทธิ์ Drive & Sheets API ที่ผ่านการตรวจจริง)
+                  2) Authorized (สิทธิ์ Drive, Sheets & Apps Script API ที่ผ่านการตรวจจริง)
                 </div>
                 <div className="mt-1.5 flex items-center gap-1.5 font-semibold">
                   {isAuthorized ? (
                     <>
                       <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                       <span className="text-emerald-700">
-                        อนุญาตครบและทดสอบ Drive + Sheets API ผ่านแล้ว
+                        อนุญาตครบทั้ง 4 scope และทดสอบ Drive + Sheets API ผ่านแล้ว
                       </span>
                     </>
                   ) : isAuthenticated ? (
@@ -1765,7 +1767,11 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                   const granted =
                     scope === 'https://www.googleapis.com/auth/drive.file'
                       ? Boolean(scopeInspection?.hasDriveFile && apiVerification?.driveApiVerified)
-                      : Boolean(scopeInspection?.hasSpreadsheets && apiVerification?.sheetsApiVerified);
+                      : scope === 'https://www.googleapis.com/auth/spreadsheets'
+                        ? Boolean(scopeInspection?.hasSpreadsheets && apiVerification?.sheetsApiVerified)
+                        : scope === 'https://www.googleapis.com/auth/script.projects'
+                          ? Boolean(scopeInspection?.hasScriptProjects)
+                          : Boolean(scopeInspection?.hasScriptDeployments);
                   return (
                     <div key={scope} className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-mono text-slate-700">{scope}</span>
@@ -1800,7 +1806,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                     ? 'กำลังติดตั้งระบบคลาวด์...'
                     : db.cloud.spreadsheetId
                       ? 'ติดตั้งซ้ำ / อัปเดตคลาวด์ (Idempotent)'
-                      : 'ติดตั้งระบบคลาวด์อัตโนมัติ (Drive + Sheets + ZIP)'}
+                      : 'ติดตั้งระบบคลาวด์อัตโนมัติ (Drive + Sheets + Apps Script)'}
                 </button>
               ) : (
                 <button
@@ -1810,11 +1816,11 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
                     setConfirmAction({
                       title: 'ขออนุญาตสิทธิ์และติดตั้งระบบคลาวด์อัตโนมัติ',
                       description:
-                        'ระบบจะเปิดหน้าต่างขออนุญาตสิทธิ์ Google Drive (drive.file) และ Google Sheets (spreadsheets) จากนั้นตรวจสอบ API และเริ่มติดตั้งระบบคลาวด์ต่อให้อัตโนมัติทันที',
+                        'ระบบจะเปิดหน้าต่างขออนุญาตสิทธิ์ Google Drive (drive.file), Google Sheets (spreadsheets) และ Apps Script (script.projects, script.deployments) จากนั้นตรวจสอบ API และเริ่มติดตั้งระบบคลาวด์ต่อให้อัตโนมัติทันที',
                       details: [
-                        'กรุณาติ๊กเลือกช่องอนุญาตสิทธิ์ทั้ง Google Drive และ Google Sheets ในหน้าต่าง Google',
+                        'กรุณาติ๊กเลือกช่องอนุญาตสิทธิ์ทุกช่อง ทั้ง Google Drive, Google Sheets และ Google Apps Script ในหน้าต่าง Google (แอปยังไม่ผ่านการยืนยันจาก Google อาจต้องกด ขั้นสูง แล้วดำเนินการต่อ)',
                         'ระบบจะล้างโทเค็นเก่าที่สิทธิ์ไม่ครบออกทันที',
-                        'เมื่ออนุญาตผ่าน ระบบจะสร้าง/เชื่อมต่อโฟลเดอร์ สเปรดชีต และอัปโหลด ZIP ต่อโดยอัตโนมัติ',
+                        'เมื่ออนุญาตผ่าน ระบบจะสร้าง/เชื่อมต่อโฟลเดอร์ สเปรดชีต อัปโหลด ZIP และ deploy Apps Script Web App ต่อโดยอัตโนมัติ',
                       ],
                       confirmLabel: 'อนุญาตสิทธิ์และติดตั้งต่ออัตโนมัติ',
                       action: () => handleReauthorizeAndResume(true),
@@ -1985,11 +1991,47 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div>
                   <div className="font-medium text-slate-900">Google Apps Script Project URL</div>
-                  <div className="text-xs text-slate-500">
-                    ข้อจำกัดสิทธิ์ API: OAuth อนุญาต Drive/Sheets โดยไม่เปิด Apps Script API — ใช้ไฟล์ <span className="font-mono">install.sh</span> ใน ZIP เพื่อ deploy ขึ้น script.google.com ด้วย 1 คำสั่ง
+                  <div className="font-mono text-xs text-slate-500">
+                    {db.cloud.appsScriptProjectUrl ??
+                      'ยังไม่ได้ deploy — กดติดตั้งระบบคลาวด์อัตโนมัติ ระบบจะสร้างโปรเจกต์และ deploy Web App ให้เอง'}
                   </div>
+                  {db.cloud.appsScriptWebAppUrl && (
+                    <div className="mt-1 text-xs text-slate-600">
+                      Web App:{' '}
+                      <a
+                        href={db.cloud.appsScriptWebAppUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-mono font-semibold text-[#0F4C81] hover:underline"
+                      >
+                        {db.cloud.appsScriptWebAppUrl}
+                      </a>
+                      {db.cloud.appsScriptVersion
+                        ? ` (เวอร์ชัน ${db.cloud.appsScriptVersion})`
+                        : ''}
+                    </div>
+                  )}
+                  {db.cloud.appsScriptError && (
+                    <div className="mt-1 max-w-xl text-xs text-red-700">
+                      deploy อัตโนมัติไม่สำเร็จ: {db.cloud.appsScriptError} — ใช้ไฟล์{' '}
+                      <span className="font-mono">install.sh</span> ใน ZIP เป็นทางสำรองได้
+                    </div>
+                  )}
                 </div>
-                <span className="text-xs font-semibold text-amber-700">BLOCKED (API Scope)</span>
+                {db.cloud.appsScriptProjectUrl ? (
+                  <a
+                    href={db.cloud.appsScriptProjectUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F4C81] hover:underline"
+                  >
+                    เปิด Apps Script <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                ) : (
+                  <span className="text-xs font-semibold text-amber-700">
+                    {db.cloud.appsScriptError ? 'DEPLOY ไม่สำเร็จ (มี ZIP สำรอง)' : 'รอกดติดตั้งอัตโนมัติ'}
+                  </span>
+                )}
               </div>
             </div>
           </div>
