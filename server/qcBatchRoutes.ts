@@ -47,6 +47,14 @@ export function ensureQcBatchSchema(db: DatabaseSync): void {
       attestation INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS ai_qc_reviews (
+      question_id TEXT PRIMARY KEY,
+      subject TEXT NOT NULL,
+      status TEXT NOT NULL,
+      reviewer TEXT NOT NULL,
+      reviewed_at TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT ''
+    );
   `);
 }
 
@@ -198,6 +206,10 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
       byGrade: {} as Record<string, number>,
       byDifficulty: {} as Record<string, number>,
       byStatus: {} as Record<string, number>,
+      aiQc: {
+        total: 0, passed: 0, fixed: 0, suspect: 0,
+        bySubject: {} as Record<string, { total: number; passed: number; fixed: number; suspect: number }>,
+      },
     };
     if (!tableExists()) return empty;
     const rows = db.prepare(
@@ -223,6 +235,24 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
         out.rejected += r.n; subj.rejected += r.n;
       }
     }
+    // AI QC re-review records (separate from Human QC; qc_status untouched).
+    try {
+      const aiRows = db.prepare(
+        'SELECT subject, status, COUNT(*) AS n FROM ai_qc_reviews GROUP BY subject, status'
+      ).all() as unknown as Array<{ subject: string; status: string; n: number }>;
+      for (const subj of SUBJECTS) {
+        out.aiQc.bySubject[subj] = { total: 0, passed: 0, fixed: 0, suspect: 0 };
+      }
+      for (const r of aiRows) {
+        const bucket = out.aiQc.bySubject[r.subject] ??
+          (out.aiQc.bySubject[r.subject] = { total: 0, passed: 0, fixed: 0, suspect: 0 });
+        out.aiQc.total += r.n;
+        bucket.total += r.n;
+        if (r.status === 'AI_QC_PASSED') { out.aiQc.passed += r.n; bucket.passed += r.n; }
+        else if (r.status === 'AI_QC_FIXED') { out.aiQc.fixed += r.n; bucket.fixed += r.n; }
+        else if (r.status === 'AI_QC_SUSPECT') { out.aiQc.suspect += r.n; bucket.suspect += r.n; }
+      }
+    } catch { /* ai_qc_reviews may not exist on very old DBs */ }
     const reviewed = out.approved + out.rejected;
     out.percentReviewed = out.total ? Math.round((reviewed / out.total) * 1000) / 10 : 0;
     return out;
@@ -253,6 +283,13 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
     const grade = typeof q.grade === 'string' ? q.grade.trim() : '';
     const difficulty = typeof q.difficulty === 'string' ? q.difficulty.trim() : '';
     const mode = q.mode === 'sequential' ? 'sequential' : 'random';
+    const aiQcFilter = typeof q.aiQc === 'string' ? q.aiQc.trim() : '';
+    const AI_QC_FILTERS: Record<string, string> = {
+      suspect: 'AI_QC_SUSPECT', fixed: 'AI_QC_FIXED', passed: 'AI_QC_PASSED',
+    };
+    if (aiQcFilter && !AI_QC_FILTERS[aiQcFilter]) {
+      return fail(res, 400, 'ตัวกรอง AI QC ไม่ถูกต้อง (suspect/fixed/passed)', 'INVALID_AI_QC_FILTER');
+    }
     const sizeRaw = Number(q.size ?? 20);
     const size = BATCH_SIZES.includes(sizeRaw) ? sizeRaw : 20;
     if (subject && !SUBJECTS.includes(subject)) return fail(res, 400, 'วิชาไม่ถูกต้อง', 'INVALID_SUBJECT');
@@ -264,9 +301,22 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
     if (subject) { where.push('subject = ?'); binds.push(subject); }
     if (grade) { where.push('grade_level = ?'); binds.push(grade); }
     if (difficulty) { where.push('difficulty = ?'); binds.push(difficulty); }
+    if (aiQcFilter) {
+      where.push('id IN (SELECT question_id FROM ai_qc_reviews WHERE status = ?)');
+      binds.push(AI_QC_FILTERS[aiQcFilter]);
+    }
     const rows = db.prepare(
       `SELECT ${COLUMNS} FROM protected_questions WHERE ${where.join(' AND ')} ORDER BY code ASC`
     ).all(...binds) as unknown as QRow[];
+
+    // AI QC status per picked question (badge in the review panel).
+    const aiQcById = new Map<string, { status: string; note: string; reviewer: string }>();
+    try {
+      const aiRows = db.prepare(
+        'SELECT question_id, status, note, reviewer FROM ai_qc_reviews'
+      ).all() as unknown as Array<{ question_id: string; status: string; note: string; reviewer: string }>;
+      for (const r of aiRows) aiQcById.set(r.question_id, r);
+    } catch { /* table may not exist yet */ }
 
     // Near-duplicate keys across the whole bank (same subject).
     const stemRows = db.prepare(
@@ -288,6 +338,7 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
         stem: row.question_text, choices, correctIndex: row.correct_index,
         explanation: row.explanation, hint: row.hint,
         qcStatus: row.qc_status,
+        aiQc: aiQcById.get(row.id) ?? null,
         flags: computeFlags(choices, row.correct_index, row.hint,
           `${row.subject}|${stemKeyOf(row.question_text)}`, stemKeyCounts),
       };

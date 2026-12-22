@@ -62,6 +62,12 @@ import { ENGLISH_EXPANSION_1000_2026 } from './questionBank/englishExpansion1000
 import { THAI_EXPANSION_1000_2026 } from './questionBank/thaiExpansion1000_2026.ts';
 import { SOCIAL_EXPANSION_1000_2026 } from './questionBank/socialExpansion1000_2026.ts';
 import { APTITUDE_EXPANSION_1000_2026 } from './questionBank/aptitudeExpansion1000_2026.ts';
+import { AI_QC_MATH_FIXES, AI_QC_MATH_SUSPECTS } from './questionBank/aiQcMath2026.ts';
+import { AI_QC_SCIENCE_FIXES, AI_QC_SCIENCE_SUSPECTS } from './questionBank/aiQcScience2026.ts';
+import { AI_QC_ENGLISH_FIXES, AI_QC_ENGLISH_SUSPECTS } from './questionBank/aiQcEnglish2026.ts';
+import { AI_QC_THAI_FIXES, AI_QC_THAI_SUSPECTS } from './questionBank/aiQcThai2026.ts';
+import { AI_QC_SOCIAL_FIXES, AI_QC_SOCIAL_SUSPECTS } from './questionBank/aiQcSocial2026.ts';
+import { AI_QC_APTITUDE_FIXES, AI_QC_APTITUDE_SUSPECTS } from './questionBank/aiQcAptitude2026.ts';
 import { inferMathAptitudeIllustration } from './questionBank/illustrationMathAptitude.ts';
 import { inferScienceSocialIllustration } from './questionBank/illustrationScienceSocial.ts';
 import { inferThaiEnglishIllustration } from './questionBank/illustrationThaiEnglish.ts';
@@ -1489,6 +1495,106 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       }
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'V3_3_8_EXPANSION_1000_2026', nowIso);
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+      throw err;
+    }
+  }
+
+
+  // Idempotent v3.3.9 migration: AI QC re-review of all 3,480
+  // REVIEW_REQUIRED questions (2026-12-22, approved by Paul). This is
+  // AI review only, NOT Human QC: qc_status is never changed here and
+  // every item stays REVIEW_REQUIRED until a human approves it. Clear
+  // errors are fixed in place (no correctIndex moves, so answer-position
+  // balance is preserved) and each reviewed question gets an
+  // ai_qc_reviews record: AI_QC_PASSED / AI_QC_FIXED / AI_QC_SUSPECT.
+  const v339AiQcApplied = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_9_AI_QC_2026'")
+    .get() as { key: string } | undefined;
+
+  if (!v339AiQcApplied) {
+    const nowIso = new Date().toISOString();
+    interface AiQcFix {
+      questionText?: string;
+      choices?: [string, string, string, string];
+      correctIndex?: 0 | 1 | 2 | 3;
+      explanation?: string;
+      hint?: string;
+      note: string;
+    }
+    const aiQcBySubject: Array<{
+      subject: string;
+      fixes: Record<string, AiQcFix>;
+      suspects: Record<string, string>;
+    }> = [
+      { subject: 'math', fixes: AI_QC_MATH_FIXES, suspects: AI_QC_MATH_SUSPECTS },
+      { subject: 'science', fixes: AI_QC_SCIENCE_FIXES, suspects: AI_QC_SCIENCE_SUSPECTS },
+      { subject: 'english', fixes: AI_QC_ENGLISH_FIXES, suspects: AI_QC_ENGLISH_SUSPECTS },
+      { subject: 'thai', fixes: AI_QC_THAI_FIXES, suspects: AI_QC_THAI_SUSPECTS },
+      { subject: 'social', fixes: AI_QC_SOCIAL_FIXES, suspects: AI_QC_SOCIAL_SUSPECTS },
+      { subject: 'aptitude', fixes: AI_QC_APTITUDE_FIXES, suspects: AI_QC_APTITUDE_SUSPECTS },
+    ];
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS ai_qc_reviews (
+          question_id TEXT PRIMARY KEY,
+          subject TEXT NOT NULL,
+          status TEXT NOT NULL,
+          reviewer TEXT NOT NULL,
+          reviewed_at TEXT NOT NULL,
+          note TEXT NOT NULL DEFAULT ''
+        );
+      `);
+      const selectRow = db.prepare(
+        'SELECT id, subject, question_text, choices_json, correct_index, explanation, hint, qc_status FROM protected_questions WHERE id = ?'
+      );
+      const updateRow = db.prepare(
+        `UPDATE protected_questions
+         SET question_text = ?, choices_json = ?, correct_index = ?,
+             explanation = ?, hint = ?, updated_at = ?
+         WHERE id = ?`
+      );
+      const insertReview = db.prepare(
+        `INSERT OR IGNORE INTO ai_qc_reviews
+         (question_id, subject, status, reviewer, reviewed_at, note)
+         VALUES (?, ?, ?, 'AI-QC-2026-12-22', ?, ?)`
+      );
+      for (const { subject, fixes, suspects } of aiQcBySubject) {
+        // Apply clear-error fixes (qc_status untouched).
+        for (const [id, fix] of Object.entries(fixes)) {
+          const row = selectRow.get(id) as unknown as {
+            question_text: string; choices_json: string; correct_index: number;
+            explanation: string; hint: string;
+          } | undefined;
+          if (!row) continue;
+          updateRow.run(
+            fix.questionText ?? row.question_text,
+            fix.choices ? JSON.stringify(fix.choices) : row.choices_json,
+            fix.correctIndex ?? row.correct_index,
+            fix.explanation ?? row.explanation,
+            fix.hint ?? row.hint,
+            nowIso, id
+          );
+          insertReview.run(id, subject, 'AI_QC_FIXED', nowIso, fix.note);
+        }
+        for (const [id, reason] of Object.entries(suspects)) {
+          insertReview.run(id, subject, 'AI_QC_SUSPECT', nowIso, reason);
+        }
+        // Every remaining REVIEW_REQUIRED question of this subject was
+        // re-reviewed and passed as-is.
+        const pending = db.prepare(
+          "SELECT id FROM protected_questions WHERE subject = ? AND qc_status = 'REVIEW_REQUIRED'"
+        ).all(subject) as unknown as Array<{ id: string }>;
+        for (const { id } of pending) {
+          insertReview.run(id, subject, 'AI_QC_PASSED', nowIso, '');
+        }
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_9_AI_QC_2026', nowIso);
       db.exec('COMMIT');
       cachedQcReport = null;
     } catch (err) {

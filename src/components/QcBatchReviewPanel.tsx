@@ -23,6 +23,7 @@ export const QcBatchReviewPanel: React.FC = () => {
   const [subject, setSubject] = useState('math');
   const [size, setSize] = useState(20);
   const [mode, setMode] = useState<'random' | 'sequential'>('random');
+  const [aiQcFilter, setAiQcFilter] = useState('');
   const [questions, setQuestions] = useState<any[]>([]);
   const [batchSubject, setBatchSubject] = useState<string | null>(null);
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
@@ -46,7 +47,7 @@ export const QcBatchReviewPanel: React.FC = () => {
   const loadBatch = async () => {
     setBusy(true); setErr(null); setMsg(null);
     try {
-      const d = await fetchQcBatch({ subject, size: String(size), mode });
+      const d = await fetchQcBatch({ subject, size: String(size), mode, ...(aiQcFilter ? { aiQc: aiQcFilter } : {}) });
       setQuestions(d.questions ?? []);
       setBatchSubject(subject);
       setDecisions({});
@@ -145,6 +146,9 @@ export const QcBatchReviewPanel: React.FC = () => {
     else if (q.flags?.lengthBias === 'mild') badges.push({ text: 'ตัวเลือกถูกยาวกว่าตัวลวง', cls: 'bg-amber-100 text-amber-800' });
     if (q.flags?.hintContainsAnswer) badges.push({ text: 'คำใบ้มีเฉลย', cls: 'bg-red-100 text-red-800' });
     if (q.flags?.nearDuplicate) badges.push({ text: 'โจทย์ใกล้ซ้ำข้ออื่น', cls: 'bg-amber-100 text-amber-800' });
+    if (q.aiQc?.status === 'AI_QC_SUSPECT') badges.push({ text: 'AI QC: น่าสงสัย รอคนตัดสิน', cls: 'bg-violet-200 text-violet-900' });
+    else if (q.aiQc?.status === 'AI_QC_FIXED') badges.push({ text: 'AI QC: แก้ข้อผิดแล้ว', cls: 'bg-violet-100 text-violet-800' });
+    else if (q.aiQc?.status === 'AI_QC_PASSED') badges.push({ text: 'AI QC: ตรวจผ่าน', cls: 'bg-slate-100 text-slate-600' });
     return badges;
   };
 
@@ -194,6 +198,13 @@ export const QcBatchReviewPanel: React.FC = () => {
                   {label}: รอตรวจ <b className="tabular-nums">{(stats.bySubject?.[key]?.remaining ?? 0).toLocaleString()}</b>
                 </span>
               ))}
+              {stats.aiQc && stats.aiQc.total > 0 && (
+                <span className="rounded-full border border-violet-300 bg-violet-50 px-2.5 py-1 font-semibold text-violet-900">
+                  AI QC ตรวจซ้ำแล้ว {stats.aiQc.total.toLocaleString()} ข้อ · ผ่าน {stats.aiQc.passed.toLocaleString()} ·
+                  แก้ {stats.aiQc.fixed.toLocaleString()} · น่าสงสัยรอคนตัดสิน {stats.aiQc.suspect.toLocaleString()}
+                  {' '}(ยังไม่ใช่ Human QC)
+                </span>
+              )}
               {Object.entries(stats.byGrade ?? {}).map(([grade, n]: any) => (
                 <span key={grade} className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1">
                   {grade.replace('P', 'ป.')}: <b className="tabular-nums">{Number(n).toLocaleString()}</b>
@@ -225,6 +236,14 @@ export const QcBatchReviewPanel: React.FC = () => {
             <select className={`${input} ml-1`} value={mode} onChange={(e) => setMode(e.target.value as 'random' | 'sequential')}>
               <option value="random">สุ่มกระจายชั้น/ความยาก</option>
               <option value="sequential">เรียงตามรหัสข้อ</option>
+            </select>
+          </label>
+          <label className="text-xs text-slate-600">ผล AI QC
+            <select className={`${input} ml-1`} value={aiQcFilter} onChange={(e) => setAiQcFilter(e.target.value)}>
+              <option value="">ทั้งหมด</option>
+              <option value="suspect">เฉพาะน่าสงสัย (AI QC)</option>
+              <option value="fixed">เฉพาะที่ AI แก้แล้ว</option>
+              <option value="passed">เฉพาะที่ AI ตรวจผ่าน</option>
             </select>
           </label>
           <button type="button" className={primary} disabled={busy} onClick={loadBatch}>
@@ -304,6 +323,9 @@ export const QcBatchReviewPanel: React.FC = () => {
                 <div className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-700">
                   <div><b>คำอธิบาย:</b> {q.explanation || '-'}</div>
                   <div className="mt-1"><b>คำใบ้:</b> {q.hint || '-'}</div>
+                  {q.aiQc?.note && (
+                    <div className="mt-1 text-violet-900"><b>หมายเหตุ AI QC:</b> {q.aiQc.note}</div>
+                  )}
                 </div>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
                   <button type="button" disabled={busy}
