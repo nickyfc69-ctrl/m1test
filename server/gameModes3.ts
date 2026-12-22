@@ -1,6 +1,6 @@
 /**
  * Modes3: แผนที่ประเทศไทย (Thai map quiz), เรียงประโยค (sentence
- * ordering), pet evolution/care (สัตว์เลี้ยงคู่หู) and monthly season
+ * ordering), pet evolution cosmetic (สัตว์เลี้ยงคู่หู วิวัฒนาการตามเลเวลจากการทำข้อสอบ) and monthly season
  * leaderboard (ลีกฤดูกาลรายเดือน).
  *
  * Server-authoritative like modes2: prompts are generated here, the
@@ -10,7 +10,7 @@
  * (arena_map / arena_sentence), diminishing runs 1-3 full, 4-6 half,
  * 7+ flat 8c/12xp, weekend coin multiplier before the per-mode cap,
  * then grantEconomyReward (global 600/900 caps). The pretest/curfew/
- * grade gate applies on game start only. Pet care and season claim are
+ * grade gate applies on game start only. Season claim is
  * shop-like actions (no gate), XP/coins still inside the daily caps.
  *
  * No-repeat: map question instances (province x type = 231) and
@@ -92,14 +92,6 @@ const ACTION_RATE_PER_MIN = 300;
 
 /* ============================ pet constants ============================ */
 
-export const PET_FEED_MAX_PER_DAY = 3;
-export const PET_PLAY_MAX_PER_DAY = 5;
-export const PET_FEED_XP = 5;
-export const PET_PLAY_XP = 3;
-export const PET_FEED_HAPPINESS = 20;
-export const PET_PLAY_HAPPINESS = 10;
-/** Happiness decay: -1 per 2 hours away. */
-export const PET_DECAY_MS_PER_POINT = 2 * 60 * 60 * 1000;
 
 export interface PetStage { stage: number; labelTh: string; emoji: string; minLevel: number }
 
@@ -117,10 +109,6 @@ export function petStageForLevel(level: number): PetStage {
   return current;
 }
 
-export function decayedHappiness(happiness: number, lastDecayAt: number, now: number): number {
-  const lost = Math.floor(Math.max(0, now - lastDecayAt) / PET_DECAY_MS_PER_POINT);
-  return Math.max(0, Math.min(100, Math.floor(happiness) - lost));
-}
 
 /* ============================ season constants ============================ */
 
@@ -384,31 +372,7 @@ function loadPet(db: DatabaseSync, uid: string, now: number): PetRow {
     ).run(uid, now, now, now);
     row = db.prepare('SELECT * FROM game_pet_state WHERE uid = ?').get(uid) as unknown as PetRow;
   }
-  // Apply happiness decay + daily care counter reset, persisted.
-  const happiness = decayedHappiness(row.happiness, row.last_decay_at, now);
-  const decaySteps = Math.floor(Math.max(0, now - row.last_decay_at) / PET_DECAY_MS_PER_POINT);
-  const lastDecayAt = decaySteps > 0 ? row.last_decay_at + decaySteps * PET_DECAY_MS_PER_POINT : row.last_decay_at;
-  const todayKey = bangkokDateKey(now);
-  const sameDay = row.care_date_key === todayKey;
-  const next: PetRow = {
-    ...row,
-    happiness,
-    last_decay_at: lastDecayAt,
-    care_date_key: todayKey,
-    feed_count: sameDay ? row.feed_count : 0,
-    play_count: sameDay ? row.play_count : 0,
-  };
-  if (
-    next.happiness !== row.happiness || next.last_decay_at !== row.last_decay_at ||
-    next.care_date_key !== row.care_date_key || next.feed_count !== row.feed_count ||
-    next.play_count !== row.play_count
-  ) {
-    db.prepare(
-      `UPDATE game_pet_state SET happiness = ?, last_decay_at = ?, care_date_key = ?,
-         feed_count = ?, play_count = ?, updated_at = ? WHERE uid = ?`
-    ).run(next.happiness, next.last_decay_at, next.care_date_key, next.feed_count, next.play_count, now, uid);
-  }
-  return next;
+  return row;
 }
 
 const ACCESSORY_LABELS: Record<string, string> = {
@@ -434,17 +398,11 @@ export function petDto(db: DatabaseSync, uid: string, now: number = Date.now()) 
       : null;
   return {
     name: pet.name,
-    happiness: pet.happiness,
-    moodTh: pet.happiness >= 80 ? 'มีความสุขมาก' : pet.happiness >= 50 ? 'อารมณ์ดี' : pet.happiness >= 25 ? 'เริ่มเหงา' : 'เหงามาก ต้องการการดูแล',
     level,
     stage: stage.stage,
     stageLabelTh: stage.labelTh,
     stageEmoji: stage.emoji,
     nextStage: nextStage ? { stage: nextStage.stage, labelTh: nextStage.labelTh, minLevel: nextStage.minLevel } : null,
-    feedLeftToday: Math.max(0, PET_FEED_MAX_PER_DAY - pet.feed_count),
-    playLeftToday: Math.max(0, PET_PLAY_MAX_PER_DAY - pet.play_count),
-    feedMaxPerDay: PET_FEED_MAX_PER_DAY,
-    playMaxPerDay: PET_PLAY_MAX_PER_DAY,
     ownedAccessories: ownedAccessories.map((id) => ({ id, labelTh: ACCESSORY_LABELS[id] })),
     equippedAccessory,
     equippedAccessoryLabelTh: equippedAccessory ? ACCESSORY_LABELS[equippedAccessory] : null,
@@ -1133,51 +1091,17 @@ export function registerGameModes3Routes(router: Router, deps: GameModes3Deps): 
     return res.json({ ok: true, abandoned: true });
   });
 
-  /* ---------- pet care ---------- */
+  /* ---------- pet cosmetic (rename/equip only; evolution from exam XP) ---------- */
 
-  const petCare = (action: 'feed' | 'play') => (req: Modes3Request, res: Res) => {
+  // Feed/play grind was removed: pet is cosmetic only, no XP/coin rewards.
+  // Old clients hitting these routes get 410 instead of a reward path.
+  const petRemoved = (req: Modes3Request, res: Res) => {
     const principal = principalOf(req, res);
     if (!principal) return;
-    const now = nowFn();
-    if (rateLimited(principal.id, 'pet-care', 60, now)) {
-      return fail(res, 429, 'ดูแลสัตว์เลี้ยงถี่เกินไป กรุณารอสักครู่', 'RATE_LIMITED');
-    }
-    const pet = loadPet(db, principal.id, now);
-    const max = action === 'feed' ? PET_FEED_MAX_PER_DAY : PET_PLAY_MAX_PER_DAY;
-    const count = action === 'feed' ? pet.feed_count : pet.play_count;
-    if (count >= max) {
-      return fail(res, 409,
-        action === 'feed' ? `วันนี้ให้อาหารครบ ${max} ครั้งแล้ว พรุ่งนี้มาใหม่นะ` : `วันนี้เล่นด้วยครบ ${max} ครั้งแล้ว พรุ่งนี้มาใหม่นะ`,
-        'PET_CARE_QUOTA_REACHED');
-    }
-    const happinessGain = action === 'feed' ? PET_FEED_HAPPINESS : PET_PLAY_HAPPINESS;
-    const xp = action === 'feed' ? PET_FEED_XP : PET_PLAY_XP;
-    const nextCount = count + 1;
-    db.prepare(
-      `UPDATE game_pet_state SET happiness = ?, ${action === 'feed' ? 'feed_count' : 'play_count'} = ?, updated_at = ?
-       WHERE uid = ?`
-    ).run(Math.min(100, pet.happiness + happinessGain), nextCount, now, principal.id);
-    const grant = grantEconomyReward(db, {
-      uid: principal.id, coins: 0, xp,
-      source: 'pet_care',
-      idempotencyKey: `pet-care:${action}:${bangkokDateKey(now)}:${nextCount}:${principal.id}`,
-      now, audit: logAudit, actorRole: principal.role ?? null, ipAddress: getClientIp(req),
-      meta: { action, countToday: nextCount },
-    });
-    logAudit({
-      actorUserId: principal.id, actorRole: principal.role ?? null,
-      eventType: action === 'feed' ? 'PET_FED' : 'PET_PLAYED', targetId: principal.id,
-      status: 'SUCCESS', ipAddress: getClientIp(req),
-      detail: `Pet ${action} countToday=${nextCount} xpGranted=${grant.grantedXp}`,
-    });
-    return res.json({
-      ok: true, action, xpGranted: grant.grantedXp,
-      pet: petDto(db, principal.id, now), wallet: grant.wallet,
-    });
+    return fail(res, 410, 'การให้อาหาร/เล่นกับสัตว์เลี้ยงถูกถอดออกแล้ว สัตว์เลี้ยงเป็นของตกแต่งเท่านั้น', 'MODE_REMOVED');
   };
-
-  router.post('/game/pet/feed', requireVerifiedUser(), petCare('feed'));
-  router.post('/game/pet/play', requireVerifiedUser(), petCare('play'));
+  router.post('/game/pet/feed', requireVerifiedUser(), petRemoved);
+  router.post('/game/pet/play', requireVerifiedUser(), petRemoved);
 
   router.post('/game/pet/rename', requireVerifiedUser(), (req: Modes3Request, res) => {
     const principal = principalOf(req, res);

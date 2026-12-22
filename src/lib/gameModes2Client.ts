@@ -2,8 +2,8 @@ import { firebaseAuth } from './firebaseClient';
 import { getCachedIdToken } from './idTokenCache';
 
 /**
- * Game modes 2 client: คิดเลขไว (mental) / ความจำลำดับ (sequence) /
- * พิมพ์ศัพท์ (vocab) / ลีกห้องเรียน (league) / อีเวนต์เหรียญคูณ 2 สุดสัปดาห์
+ * Game modes 2 client: คิดเลขไว (mental) / พิมพ์ศัพท์ (vocab) /
+ * ลีกห้องเรียน (league) / อีเวนต์เหรียญคูณ 2 สุดสัปดาห์
  *
  * Everything is server-authoritative — this client only sends intents
  * (start / answer / finish / abandon / join / leave) and renders what the
@@ -14,9 +14,9 @@ import { getCachedIdToken } from './idTokenCache';
  *   GET  /api/game/modes2/me -> {weekend, league:{myTeam,teams}, rules}
  *   POST /api/game/modes2/:mode/start -> {runId, mode, timeLeftSec, prompt}
  *   POST /api/game/modes2/:mode/:runId/answer
- *        mental/vocab {index, answer} · sequence {round, sequence:string[]}
+ *        mental/vocab {index, answer}
  *        -> {correct, flagged, timeout, score, streak, correctCount,
- *            answered, lives, round, timeLeftSec, finished, nextPrompt,
+ *            answered, timeLeftSec, finished, nextPrompt,
  *            summary, correctAnswer}
  *   POST /api/game/modes2/:mode/:runId/finish -> {finished, summary}
  *   POST /api/game/modes2/:mode/:runId/abandon -> {abandoned}
@@ -29,7 +29,7 @@ import { getCachedIdToken } from './idTokenCache';
  * with the reason in `error` (shown to the student as-is).
  */
 
-export type Modes2Mode = 'mental' | 'sequence' | 'vocab';
+export type Modes2Mode = 'mental' | 'vocab';
 
 export interface WeekendInfo {
   enabled: boolean;
@@ -92,23 +92,7 @@ export interface VocabPrompt {
   answered: number;
 }
 
-export interface SequenceItem {
-  value: string;
-  label: string;
-  color: string;
-}
-
-export interface SequencePrompt {
-  kind: 'sequence';
-  round: number;
-  sequence: SequenceItem[];
-  lives: number | null;
-  score: number;
-  showMs: number;
-  recallSec: number | null;
-}
-
-export type Modes2Prompt = MentalPrompt | VocabPrompt | SequencePrompt;
+export type Modes2Prompt = MentalPrompt | VocabPrompt;
 
 export interface Modes2Summary {
   runId: string;
@@ -117,7 +101,6 @@ export interface Modes2Summary {
   answered: number;
   score: number;
   maxStreak: number;
-  roundsCleared: number;
   coinsGranted: number;
   xpGranted: number;
   eligible: boolean;
@@ -142,8 +125,6 @@ export interface Modes2AnswerResult {
   streak: number;
   correctCount: number;
   answered: number;
-  lives: number | null;
-  round: number | null;
   timeLeftSec: number | null;
   finished: boolean;
   nextPrompt: Modes2Prompt | null;
@@ -295,22 +276,6 @@ function normalizeRuleLines(raw: unknown): string[] {
   return lines;
 }
 
-function normalizeSequenceItem(raw: unknown): SequenceItem | null {
-  if (typeof raw === 'string' || typeof raw === 'number') {
-    const value = String(raw);
-    return value ? { value, label: value, color: '' } : null;
-  }
-  const rec = asRecord(raw);
-  if (!rec) return null;
-  const value = str(rec.value) || str(rec.id) || str(rec.label) || str(rec.text);
-  if (!value) return null;
-  return {
-    value,
-    label: str(rec.label) || str(rec.text) || value,
-    color: str(rec.color) || str(rec.colorKey),
-  };
-}
-
 export function normalizeModes2Prompt(
   mode: Modes2Mode,
   raw: unknown
@@ -344,24 +309,7 @@ export function normalizeModes2Prompt(
       answered: Math.max(0, num(rec.answered)),
     };
   }
-  const sequenceRaw = Array.isArray(rec.sequence)
-    ? rec.sequence
-    : Array.isArray(rec.items)
-      ? rec.items
-      : [];
-  const sequence = sequenceRaw
-    .map(normalizeSequenceItem)
-    .filter((item): item is SequenceItem => item !== null);
-  if (sequence.length === 0) return null;
-  return {
-    kind: 'sequence',
-    round: Math.max(1, num(rec.round, 1)),
-    sequence,
-    lives: numOrNull(rec.lives),
-    score: Math.max(0, num(rec.score)),
-    showMs: Math.min(30000, Math.max(800, num(rec.showMs, 3000))),
-    recallSec: numOrNull(rec.recallSec),
-  };
+  return null;
 }
 
 export function normalizeModes2Summary(raw: unknown): Modes2Summary | null {
@@ -375,7 +323,6 @@ export function normalizeModes2Summary(raw: unknown): Modes2Summary | null {
     answered: Math.max(0, num(rec.answered)),
     score: Math.max(0, num(rec.score)),
     maxStreak: Math.max(0, num(rec.maxStreak)),
-    roundsCleared: Math.max(0, num(rec.roundsCleared ?? rec.rounds)),
     coinsGranted: Math.max(0, num(rec.coinsGranted ?? rec.coins)),
     xpGranted: Math.max(0, num(rec.xpGranted ?? rec.xp)),
     eligible: typeof rec.eligible === 'boolean' ? rec.eligible : true,
@@ -518,7 +465,7 @@ export async function startModes2Run(mode: Modes2Mode): Promise<Modes2StartResul
 export async function answerModes2(
   mode: Modes2Mode,
   runId: string,
-  body: { index: number; answer: string | number } | { round: number; sequence: string[] }
+  body: { index: number; answer: string | number }
 ): Promise<Modes2AnswerResult> {
   const data = await modes2Api(
     `/api/game/modes2/${mode}/${encodeURIComponent(runId)}/answer`,
@@ -538,8 +485,6 @@ export async function answerModes2(
     streak: Math.max(0, num(data.streak)),
     correctCount: Math.max(0, num(data.correctCount ?? data.correct)),
     answered: Math.max(0, num(data.answered)),
-    lives: numOrNull(data.lives),
-    round: numOrNull(data.round),
     timeLeftSec: numOrNull(data.timeLeftSec),
     finished: bool(data.finished) || summary !== null || nextPrompt === null,
     nextPrompt,

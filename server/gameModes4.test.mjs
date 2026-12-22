@@ -1,5 +1,5 @@
 /**
- * Integration tests for modes4 (science lab / listening / spot-the-change)
+ * Integration tests for modes4 (science lab / listening; spot removed -> 410)
  * + guilds with collective weekly missions, missions/badges/weekly hooks.
  * Run with:  npx tsx server/gameModes4.test.mjs
  * In-memory SQLite + fake requireVerifiedUser + fake clock + seeded RNG.
@@ -11,9 +11,6 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   registerGameModes4Routes,
   listeningPool,
-  buildSpotRound,
-  spotGridSizeFor,
-  spotShowMsFor,
   normalizeSpelling,
   computeModes4Reward,
   applyModes4Diminishing,
@@ -133,13 +130,6 @@ async function answerCurrent(env, uid, runId, mode, { correct = true, stepMs = 2
     } else {
       body.text = correct ? cur.word.toUpperCase() : 'zzzzwrong';
     }
-  } else {
-    // spot: wait out memorize phase, advance, then answer in find phase
-    env.advance(cur.showMs + 100);
-    const adv = await call(env, 'POST', `/game/modes4/runs/${runId}/advance`, uid, { index: state.index });
-    if (adv.status !== 200) return adv;
-    const wrongCell = cur.gridB.find((c) => c.id !== cur.changedCellId);
-    body.cellId = correct ? cur.changedCellId : wrongCell.id;
   }
   env.advance(stepMs);
   return call(env, 'POST', `/game/modes4/runs/${runId}/answer`, uid, body);
@@ -183,39 +173,12 @@ eq('listening words unique', new Set(pool.map((w) => w.word.toLowerCase())).size
 eq('listening meanings unique', new Set(pool.map((w) => w.meaningTh)).size, pool.length);
 eq('normalizeSpelling', normalizeSpelling('  Ice   Cream '), 'ice cream');
 
-eq('spot size ramp', [0, 2, 3, 5, 6, 9].map(spotGridSizeFor).join(','), '3,3,4,4,5,5');
-eq('spot showMs generous 6s/9s/12s by grid', [0, 3, 6].map(spotShowMsFor).join(','), '6000,9000,12000');
-check('spot showMs round1 at least 6s', spotShowMsFor(0) >= 6000);
-{
-  const rng = mulberry32(3);
-  let allOk = true;
-  let visiblyDifferent = true;
-  for (let round = 0; round < 200; round++) {
-    const i = round % 10;
-    const r = buildSpotRound(i, rng);
-    const diffs = r.gridA.filter((c, j) => c.shape !== r.gridB[j].shape || c.color !== r.gridB[j].color);
-    const combos = new Set(r.gridA.map((c) => `${c.shape}/${c.color}`));
-    if (diffs.length !== 1 || diffs[0].id !== r.changedCellId) allOk = false;
-    if (r.gridA.length !== r.gridSize * r.gridSize) allOk = false;
-    if (combos.size !== r.gridA.length) allOk = false;
-    if (r.gridA.some((c) => !c.id || !c.shape || !c.color)) allOk = false;
-    // Changed cell must differ in BOTH shape and color (never same-looking).
-    const before = r.gridA.find((c) => c.id === r.changedCellId);
-    const after = r.gridB.find((c) => c.id === r.changedCellId);
-    if (!before || !after || before.shape === after.shape || before.color === after.color) {
-      visiblyDifferent = false;
-    }
-  }
-  check('spot grids: exactly one cell changes, unique combos, sizes ramp', allOk);
-  check('spot changed cell differs in both shape and color (200 rounds)', visiblyDifferent);
-}
-
 {
   const full = computeModes4Reward('science', { correct: 10, answered: 10, maxStreak: 10, flagged: 0, durationSec: 60, finishedAllRounds: true });
   eq('reward per-run coin cap 40', full.coins, 40);
   eq('reward per-run xp cap 60', full.xp, 60);
   eq('reward eligible', full.eligible, true);
-  const few = computeModes4Reward('spot', { correct: 2, answered: 10, maxStreak: 1, flagged: 0, durationSec: 60, finishedAllRounds: true });
+  const few = computeModes4Reward('listening', { correct: 2, answered: 10, maxStreak: 1, flagged: 0, durationSec: 60, finishedAllRounds: true });
   eq('reward correct<3 ineligible', few.eligible, false);
   eq('diminishing run1 full', applyModes4Diminishing('science', 40, 60, 0).tier, 'full');
   eq('diminishing run4 half coins', applyModes4Diminishing('science', 40, 60, 3).coins, 20);
@@ -228,8 +191,10 @@ check('blocked text: link', containsBlockedText('ดูที่ www.example.com
 check('blocked text: profanity', containsBlockedText('ไอ้เหี้ย'));
 eq('blocked text: clean thai ok', containsBlockedText('ทีมนักเรียนเก่งมาก'), false);
 eq('guild missions targets 200/30/10', GUILD_MISSIONS.map((m) => m.target).join(','), '200,30,10');
-check('badges catalog has modes4 badges',
-  ['science_lab', 'listening_ear', 'spot_master'].every((id) => EXPANSION_BADGES.some((b) => b.id === id)));
+check('badges catalog has modes4 badges, no spot_master',
+  ['science_lab', 'listening_ear'].every((id) => EXPANSION_BADGES.some((b) => b.id === id)) &&
+  !EXPANSION_BADGES.some((b) => b.id === 'spot_master' || b.id === 'first-win-sequence'));
+eq('rules have no spot mode', MODES4_RULES.spot, undefined);
 
 /* ============================ science run ============================ */
 
@@ -323,7 +288,7 @@ console.log('flag / timeout / gate / abandon');
   eq('timeout counts wrong', timed.data.correct, false);
 
   env.gateBlockedFor.add('u-gated');
-  for (const mode of ['science', 'listening', 'spot']) {
+  for (const mode of ['science', 'listening']) {
     const gated = await call(env, 'POST', '/game/modes4/runs', 'u-gated', { mode });
     eq(`gate blocks ${mode} start`, gated.status, 403);
   }
@@ -374,75 +339,18 @@ console.log('listening run');
   const badReplay = await call(env, 'POST', `/game/modes4/runs/${sci.data.runId}/replay`, 'u-listen', { index: 0 });
   eq('replay on science 400', badReplay.status, 400);
   const badAdvance = await call(env, 'POST', `/game/modes4/runs/${sci.data.runId}/advance`, 'u-listen', { index: 0 });
-  eq('advance on science 400', badAdvance.status, 400);
+  eq('advance removed 410', badAdvance.status, 410);
 }
 
-/* ============================ spot ============================ */
+/* ============================ spot removed ============================ */
 
-console.log('spot run');
+console.log('spot removed -> 410');
 {
   const start = await call(env, 'POST', '/game/modes4/runs', 'u-spot', { mode: 'spot' });
-  const p = start.data.prompt;
-  check('spot prompt memorize shape', p.spot.phase === 'memorize' && p.spot.gridSize === 3 &&
-    p.spot.grid.length === 9 && p.spot.showMs > 0 && p.lives === 3);
-  check('spot cells have id/shape/color only',
-    p.spot.grid.every((c) => Object.keys(c).sort().join(',') === 'color,id,shape'));
-  check('spot prompt no changed-cell leak', !JSON.stringify(start.data).includes('changedCellId'));
-
-  const early = await call(env, 'POST', `/game/modes4/runs/${start.data.runId}/advance`, 'u-spot', { index: 0 });
-  eq('advance too early 409 TOO_EARLY', early.status, 409);
-  eq('advance too early code', early.data.code, 'TOO_EARLY');
-  const earlyAnswer = await call(env, 'POST', `/game/modes4/runs/${start.data.runId}/answer`, 'u-spot',
-    { index: 0, cellId: p.spot.grid[0].id });
-  eq('answer during memorize 409', earlyAnswer.status, 409);
-
-  env.advance(p.spot.showMs + 50);
-  const adv = await call(env, 'POST', `/game/modes4/runs/${start.data.runId}/advance`, 'u-spot', { index: 0 });
-  eq('advance ok', adv.status, 200);
-  check('advance prompt find phase', adv.data.prompt.spot.phase === 'find' && adv.data.prompt.spot.showMs === 0);
-  const diffs = p.spot.grid.filter((c, i) => c.shape !== adv.data.prompt.spot.grid[i].shape || c.color !== adv.data.prompt.spot.grid[i].color);
-  eq('find grid differs in exactly one cell', diffs.length, 1);
-
-  const badCell = await call(env, 'POST', `/game/modes4/runs/${start.data.runId}/answer`, 'u-spot',
-    { index: 0, cellId: 'c999' });
-  eq('invalid cellId 400', badCell.status, 400);
-
-  // wrong answer loses a life
-  const state = runState(env, start.data.runId);
-  const wrongCell = state.current.gridB.find((c) => c.id !== state.current.changedCellId);
-  env.advance(2000);
-  const wrong = await call(env, 'POST', `/game/modes4/runs/${start.data.runId}/answer`, 'u-spot',
-    { index: 0, cellId: wrongCell.id });
-  eq('spot wrong answer', wrong.data.correct, false);
-  eq('spot lives 3 -> 2', wrong.data.lives, 2);
-  check('spot explanation describes change', wrong.data.explanationTh.length > 0);
-  check('spot answer reveals before/after grids',
-    wrong.data.spotReveal?.beforeGrid?.length === 9 &&
-    wrong.data.spotReveal?.afterGrid?.length === 9 &&
-    wrong.data.spotReveal?.changedCellId === state.current.changedCellId &&
-    wrong.data.spotReveal?.selectedCellId === wrongCell.id);
-  check('spot reveal before grid equals memorized grid',
-    JSON.stringify(wrong.data.spotReveal.beforeGrid) === JSON.stringify(p.spot.grid));
-  check('spot reveal changed cell differs shape+color', (() => {
-    const b = wrong.data.spotReveal.beforeGrid.find((c) => c.id === wrong.data.spotReveal.changedCellId);
-    const a = wrong.data.spotReveal.afterGrid.find((c) => c.id === wrong.data.spotReveal.changedCellId);
-    return b.shape !== a.shape && b.color !== a.color;
-  })());
-
-  // two more wrong answers -> lives out, run finishes early
-  const w2 = await answerCurrent(env, 'u-spot', start.data.runId, 'spot', { correct: false });
-  eq('spot lives 2 -> 1', w2.data.lives, 1);
-  const w3 = await answerCurrent(env, 'u-spot', start.data.runId, 'spot', { correct: false });
-  eq('spot lives out finishes run', w3.data.finished, true);
-  eq('spot lives 0', w3.data.lives, 0);
-  eq('spot early finish answered 3', w3.data.summary.answered, 3);
-
-  const full = await playFullRun(env, 'u-spot-full', 'spot');
-  eq('spot full run correct 10', full.summary.correct, 10);
-  eq('spot full run lives kept', full.summary.lives, 3);
-  eq('spot_master badge earned', syncExpansionBadges(env.db, 'u-spot-full', env.now())
-    .badges.find((b) => b.id === 'spot_master')?.earned, true);
-  // grid ramp visible in state across a run is covered by unit test; check last round size via new run state progression
+  eq('spot start 410', start.status, 410);
+  eq('spot removed code', start.data.code, 'MODE_REMOVED');
+  const adv = await call(env, 'POST', '/game/modes4/runs/modes4_legacy/advance', 'u-spot', { index: 0 });
+  eq('spot advance 410', adv.status, 410);
 }
 
 /* ============================ rewards: diminishing / weekend / caps ============================ */
@@ -529,7 +437,7 @@ console.log('guild');
   recordGameEvent(env.db, { uid: 'u-leader', eventId: 'test:guild:2', mode: 'map', correct: 7, answered: 10, score: 700, now: env.now() });
   recordGameEvent(env.db, { uid: 'u-member', eventId: 'pretest:u-member:2026-12-21', mode: 'pretest', correct: 15, answered: 20, win: true, now: env.now() });
   // ineligible event must not count
-  recordGameEvent(env.db, { uid: 'u-member', eventId: 'test:guild:flagged', mode: 'spot', correct: 10, answered: 10, eligible: false, now: env.now() });
+  recordGameEvent(env.db, { uid: 'u-member', eventId: 'test:guild:flagged', mode: 'science', correct: 10, answered: 10, eligible: false, now: env.now() });
   // replay same eventId must not double count
   recordGameEvent(env.db, { uid: 'u-member', eventId: 'test:guild:1', mode: 'science', correct: 8, answered: 10, score: 900, now: env.now() });
 

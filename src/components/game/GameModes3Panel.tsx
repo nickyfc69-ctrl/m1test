@@ -7,7 +7,6 @@ import {
   fetchModes3Me,
   finishModes3Run,
   hintSentence,
-  petCareAction,
   renamePet,
   startModes3Run,
   GameModes3Error,
@@ -21,7 +20,6 @@ import {
   playCoinCollect,
   playCorrectChime,
   playMatchStartSound,
-  playPetHappy,
   playPowerUpSound,
   playTimeoutSound,
   playVictoryFanfare,
@@ -240,22 +238,6 @@ export const GameModes3Panel: React.FC<Props> = ({ onCoinsChanged }) => {
     setRunId(null);
     setFeedback(null);
     void refreshMe();
-  };
-
-  const petAction = async (action: 'feed' | 'play') => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      const res = await petCareAction(action);
-      playPetHappy();
-      setMe((prev) => (prev ? { ...prev, pet: res.pet, wallet: res.wallet } : prev));
-      setNotice(action === 'feed' ? `ให้อาหารแล้ว +${res.xpGranted} XP` : `เล่นด้วยแล้ว +${res.xpGranted} XP`);
-      onCoinsChanged?.();
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'ดูแลสัตว์เลี้ยงไม่สำเร็จ');
-    } finally {
-      setBusy(false);
-    }
   };
 
   const savePetName = async () => {
@@ -486,28 +468,7 @@ export const GameModes3Panel: React.FC<Props> = ({ onCoinsChanged }) => {
               เลเวล {me.pet.level}
               {me.pet.nextStage ? ` · วิวัฒนาการเป็น${me.pet.nextStage.labelTh}ที่เลเวล ${me.pet.nextStage.minLevel}` : ' · ขั้นสูงสุดแล้ว!'}
             </p>
-            <div className="mt-2">
-              <div className="mb-1 flex justify-between text-xs text-slate-300">
-                <span>ความสุข {me.pet.moodTh}</span><span>{me.pet.happiness}/100</span>
-              </div>
-              <div className="h-3 overflow-hidden rounded-full bg-slate-800">
-                <div
-                  className={`h-full transition-all ${me.pet.happiness >= 50 ? 'bg-pink-500' : 'bg-amber-500'}`}
-                  style={{ width: `${me.pet.happiness}%` }}
-                />
-              </div>
-              <p className="mt-1 text-xs text-slate-400">ความสุขลดลงเรื่อย ๆ เมื่อไม่ได้มาดูแล อย่าลืมแวะมาทุกวันนะ</p>
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <button disabled={busy || me.pet.feedLeftToday <= 0} onClick={() => void petAction('feed')}
-                className="rounded-lg bg-pink-600 px-4 py-2 font-semibold text-white disabled:opacity-40">
-                🍽️ ให้อาหาร (เหลือ {me.pet.feedLeftToday}/{me.pet.feedMaxPerDay} · +5 XP)
-              </button>
-              <button disabled={busy || me.pet.playLeftToday <= 0} onClick={() => void petAction('play')}
-                className="rounded-lg bg-sky-600 px-4 py-2 font-semibold text-white disabled:opacity-40">
-                🎾 เล่นด้วย (เหลือ {me.pet.playLeftToday}/{me.pet.playMaxPerDay} · +3 XP)
-              </button>
-            </div>
+            <p className="mt-1 text-xs text-slate-400">คู่หูวิวัฒนาการตามเลเวลจาก XP ที่ได้จากการทำข้อสอบและเกมวิชาการเท่านั้น</p>
           </div>
         </div>
         <div className="mt-4 flex flex-wrap items-center gap-2">

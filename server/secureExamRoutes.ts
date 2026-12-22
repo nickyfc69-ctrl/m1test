@@ -1350,7 +1350,7 @@ export function createSecureExamRouter(
     },
   });
 
-  /* ==================== MODES2: MENTAL / SEQUENCE / VOCAB / LEAGUE ==================== */
+  /* ==================== MODES2: MENTAL / VOCAB / LEAGUE ==================== */
 
   registerGameModes2Routes(router, {
     db,
@@ -1380,7 +1380,7 @@ export function createSecureExamRouter(
     },
   });
 
-  /* ==================== MODES4: SCIENCE / LISTENING / SPOT / GUILD ==================== */
+  /* ==================== MODES4: SCIENCE / LISTENING / GUILD ==================== */
 
   registerGameModes4Routes(router, {
     db,

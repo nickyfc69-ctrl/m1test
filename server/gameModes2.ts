@@ -1,18 +1,16 @@
 /**
- * Modes2: server-scored Mental Math (คิดเลขไว), Sequence Memory
- * (ความจำลำดับ) and Vocab Typing (พิมพ์ศัพท์), plus the classroom
- * league (ลีกห้องเรียน) and the admin weekend-event toggle.
+ * Modes2: server-scored Mental Math (คิดเลขไว) and Vocab Typing
+ * (พิมพ์ศัพท์), plus the classroom league (ลีกห้องเรียน) and the admin
+ * weekend-event toggle.
  *
  * The server generates every prompt and owns all timers/deadlines,
  * scoring and rewards. Mental answers and the English vocab word never
  * leave this module before the player answers (the correct answer is
- * revealed only in the answer response); sequence values are sent only
- * in the show-phase prompt and an answer submitted before the show
- * phase ends is rejected 409 TOO_EARLY.
+ * revealed only in the answer response).
  *
  * Rewards mirror arena blitz/match: per-run cap 40 coins / 60 XP,
- * per-mode daily source cap 120 coins (arena_mental / arena_sequence /
- * arena_vocab), diminishing runs 1-3 full, 4-6 half, 7+ flat 8c/12xp,
+ * per-mode daily source cap 120 coins (arena_mental / arena_vocab),
+ * diminishing runs 1-3 full, 4-6 half, 7+ flat 8c/12xp,
  * weekend coin multiplier applied after diminishing and BEFORE the
  * per-mode cap clamp, then grantEconomyReward (global 600/900 caps).
  * The pretest/curfew/grade gate applies on start only, like arena.
@@ -72,7 +70,7 @@ export interface GameModes2Deps {
   ) => { blocked: boolean; body?: unknown } | null;
 }
 
-export type Modes2Mode = 'mental' | 'sequence' | 'vocab';
+export type Modes2Mode = 'mental' | 'vocab';
 
 export const MODES2_RULES: Record<
   Modes2Mode,
@@ -87,7 +85,6 @@ export const MODES2_RULES: Record<
   }
 > = {
   mental: { labelTh: 'คิดเลขไว', source: 'arena_mental', maxCoinsPerRun: 40, maxXpPerRun: 60, dailySourceCap: 120, flatCoins: 8, flatXp: 12 },
-  sequence: { labelTh: 'ความจำลำดับ', source: 'arena_sequence', maxCoinsPerRun: 40, maxXpPerRun: 60, dailySourceCap: 120, flatCoins: 8, flatXp: 12 },
   vocab: { labelTh: 'พิมพ์ศัพท์', source: 'arena_vocab', maxCoinsPerRun: 40, maxXpPerRun: 60, dailySourceCap: 120, flatCoins: 8, flatXp: 12 },
 };
 
@@ -99,10 +96,6 @@ const KEEP_RECENT_ON_RESET = 20;
 const START_RATE_PER_MIN = 30;
 const ACTION_RATE_PER_MIN = 300;
 const LEAGUE_RATE_PER_MIN = 30;
-export const SEQUENCE_START_LENGTH = 3;
-export const SEQUENCE_LIVES = 3;
-export const SEQUENCE_ROUND_CAP = 15;
-export const SEQUENCE_RECALL_SEC = 30;
 const VOCAB_DECK_ID = 'english_onet';
 const VOCAB_SEEN_MODE = 'vocab_typing';
 
@@ -127,7 +120,6 @@ export function ensureGameModes2Schema(db: DatabaseSync): void {
       correct INTEGER NOT NULL DEFAULT 0,
       answered INTEGER NOT NULL DEFAULT 0,
       flagged INTEGER NOT NULL DEFAULT 0,
-      rounds_cleared INTEGER NOT NULL DEFAULT 0,
       score INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
@@ -421,67 +413,6 @@ export function parseNumericAnswer(raw: unknown): number | null {
   return Number.isFinite(value) ? value : null;
 }
 
-/* ============================ sequence generation ============================ */
-
-export interface SequenceItem {
-  value: string;
-  label: string;
-  color: string;
-}
-
-const SEQUENCE_COLORS: Array<{ value: string; color: string }> = [
-  { value: 'แดง', color: '#ef4444' },
-  { value: 'น้ำเงิน', color: '#3b82f6' },
-  { value: 'เขียว', color: '#22c55e' },
-  { value: 'เหลือง', color: '#eab308' },
-  { value: 'ม่วง', color: '#a855f7' },
-  { value: 'ส้ม', color: '#f97316' },
-  { value: 'ชมพู', color: '#ec4899' },
-  { value: 'ฟ้า', color: '#06b6d4' },
-];
-
-const SEQUENCE_WORDS = [
-  'แมว', 'หมา', 'นก', 'ปลา', 'ช้าง', 'ม้า', 'เสือ', 'สิงโต', 'กระต่าย', 'เต่า',
-  'ผีเสื้อ', 'ดอกไม้', 'ต้นไม้', 'ดาว', 'ทะเล', 'ภูเขา', 'แม่น้ำ', 'ฝน', 'ลม', 'เมฆ',
-  'รุ้ง', 'ข้าว', 'นม', 'ขนม', 'กล้วย', 'ส้ม', 'มะม่วง', 'หนังสือ', 'ดินสอ', 'โรงเรียน',
-  'ครู', 'เพื่อน', 'บ้าน', 'รถ', 'เรือ', 'พระอาทิตย์', 'พระจันทร์', 'ผลไม้', 'แอปเปิล', 'เครื่องบิน',
-];
-
-/** Show-phase duration for a sequence length (client hides after this). */
-export function sequenceShowMs(length: number): number {
-  return 1000 + length * 600;
-}
-
-/**
- * Generate one sequence: numbers and colors from round 1, Thai vocab
- * words mixed in from round 3. Adjacent identical values are avoided.
- */
-export function generateSequence(length: number, round: number, rng: Rng = Math.random): SequenceItem[] {
-  const items: SequenceItem[] = [];
-  let guard = 0;
-  while (items.length < length && guard++ < length * 50) {
-    const roll = rng();
-    let item: SequenceItem;
-    if (round >= 3 && roll < 0.25) {
-      const word = pick(rng, SEQUENCE_WORDS);
-      item = { value: word, label: word, color: '#64748b' };
-    } else if (roll < 0.6) {
-      const c = pick(rng, SEQUENCE_COLORS);
-      item = { value: c.value, label: c.value, color: c.color };
-    } else {
-      const digit = randInt(rng, 1, 9);
-      item = {
-        value: String(digit),
-        label: String(digit),
-        color: SEQUENCE_COLORS[digit % SEQUENCE_COLORS.length].color,
-      };
-    }
-    if (items.length > 0 && items[items.length - 1].value === item.value) continue;
-    items.push(item);
-  }
-  return items;
-}
-
 /* ============================ vocab helpers ============================ */
 
 export function vocabPairs() {
@@ -513,7 +444,6 @@ export interface Modes2RunStats {
   correct: number;
   answered: number;
   maxStreak: number;
-  roundsCleared: number;
   flagged: number;
   durationSec: number;
   expiredNaturally: boolean;
@@ -541,20 +471,14 @@ export function computeModes2Reward(mode: Modes2Mode, s: Modes2RunStats): Modes2
   let xp = 0;
   if (s.flagged >= 3) reasons.push('ตอบเร็วผิดปกติตั้งแต่ 3 ครั้งขึ้นไป');
 
-  if (mode === 'sequence') {
-    if (s.roundsCleared < 2) reasons.push('จำถูกน้อยกว่า 2 รอบ');
-    coins = Math.min(rules.maxCoinsPerRun, s.roundsCleared * 3 + Math.min(10, s.maxStreak * 2));
-    xp = Math.min(rules.maxXpPerRun, s.roundsCleared * 4 + Math.min(15, s.maxStreak * 2));
-  } else {
-    if (s.correct < 3) reasons.push('ตอบถูกน้อยกว่า 3 ข้อ');
-    if (!s.expiredNaturally && s.durationSec < 20) reasons.push('เล่นน้อยกว่า 20 วินาที');
-    const accuracy = s.answered > 0 ? s.correct / s.answered : 0;
-    coins = Math.min(
-      rules.maxCoinsPerRun,
-      s.correct * 2 + accuracyBonus(accuracy, [10, 6, 3]) + Math.min(5, s.maxStreak)
-    );
-    xp = Math.min(rules.maxXpPerRun, s.correct * 3 + accuracyBonus(accuracy, [15, 10, 5]));
-  }
+  if (s.correct < 3) reasons.push('ตอบถูกน้อยกว่า 3 ข้อ');
+  if (!s.expiredNaturally && s.durationSec < 20) reasons.push('เล่นน้อยกว่า 20 วินาที');
+  const accuracy = s.answered > 0 ? s.correct / s.answered : 0;
+  coins = Math.min(
+    rules.maxCoinsPerRun,
+    s.correct * 2 + accuracyBonus(accuracy, [10, 6, 3]) + Math.min(5, s.maxStreak)
+  );
+  xp = Math.min(rules.maxXpPerRun, s.correct * 3 + accuracyBonus(accuracy, [15, 10, 5]));
   return { coins, xp, eligible: reasons.length === 0, ineligibleReasonsTh: reasons };
 }
 
@@ -701,15 +625,6 @@ interface Modes2State {
   /** Current secret prompt: mental {text,answer} / vocab {pairId,english,thai}. */
   current: Record<string, unknown> | null;
   usedPairIds: string[];
-  /** Sequence fields. */
-  round: number;
-  length: number;
-  lives: number;
-  roundsCleared: number;
-  sequence: SequenceItem[];
-  showStartedAt: number;
-  showMs: number;
-  recallDeadlineAt: number;
   expiredNaturally: boolean;
 }
 
@@ -726,14 +641,6 @@ function freshState(grade: GradeLevel, now: number): Modes2State {
     grade,
     current: null,
     usedPairIds: [],
-    round: 1,
-    length: SEQUENCE_START_LENGTH,
-    lives: SEQUENCE_LIVES,
-    roundsCleared: 0,
-    sequence: [],
-    showStartedAt: now,
-    showMs: sequenceShowMs(SEQUENCE_START_LENGTH),
-    recallDeadlineAt: now + sequenceShowMs(SEQUENCE_START_LENGTH) + SEQUENCE_RECALL_SEC * 1000,
     expiredNaturally: false,
   };
 }
@@ -825,7 +732,7 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
       `UPDATE game_modes2_runs
        SET status = ?, state_json = ?, deadline_at = ?, last_activity_at = ?,
            finished_at = ?, summary_json = ?, correct = ?, answered = ?,
-           flagged = ?, rounds_cleared = ?, score = ?
+           flagged = ?, score = ?
        WHERE id = ?`
     ).run(
       next.status,
@@ -837,7 +744,6 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
       state.correct,
       state.answered,
       state.flagged,
-      state.roundsCleared,
       state.score,
       next.id
     );
@@ -891,17 +797,9 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
     answered: state.answered,
   });
 
-  const sequencePrompt = (state: Modes2State) => ({
-    round: state.round,
-    sequence: state.sequence,
-    lives: state.lives,
-    score: state.score,
-    showMs: state.showMs,
-    recallSec: SEQUENCE_RECALL_SEC,
-  });
 
   const promptFor = (mode: Modes2Mode, state: Modes2State) =>
-    mode === 'mental' ? mentalPrompt(state) : mode === 'vocab' ? vocabPrompt(state) : sequencePrompt(state);
+    mode === 'mental' ? mentalPrompt(state) : vocabPrompt(state);
 
   const dealMental = (state: Modes2State): void => {
     const q = generateMentalQuestion(state.grade, state.correct, rng);
@@ -957,12 +855,6 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
     return true;
   };
 
-  const dealSequence = (state: Modes2State, now: number): void => {
-    state.sequence = generateSequence(state.length, state.round, rng);
-    state.showMs = sequenceShowMs(state.length);
-    state.showStartedAt = now;
-    state.recallDeadlineAt = now + state.showMs + SEQUENCE_RECALL_SEC * 1000;
-  };
 
   /* ---------- finalize / rewards ---------- */
 
@@ -985,7 +877,6 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
     answered: state.answered,
     score: state.score,
     maxStreak: state.maxStreak,
-    roundsCleared: state.roundsCleared,
     coinsGranted: fields.coinsGranted,
     xpGranted: fields.xpGranted,
     eligible: fields.eligible,
@@ -1007,15 +898,14 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
     }
     const mode = run.mode;
     const rules = MODES2_RULES[mode];
-    const durationSec =
-      mode === 'sequence'
-        ? Math.max(0, Math.floor((now - run.started_at) / 1000))
-        : Math.min(MODES2_DURATION_SEC, Math.max(0, Math.floor((now - run.started_at) / 1000)));
+    const durationSec = Math.min(
+      MODES2_DURATION_SEC,
+      Math.max(0, Math.floor((now - run.started_at) / 1000))
+    );
     const computed = computeModes2Reward(mode, {
       correct: state.correct,
       answered: state.answered,
       maxStreak: state.maxStreak,
-      roundsCleared: state.roundsCleared,
       flagged: state.flagged,
       durationSec,
       expiredNaturally: state.expiredNaturally,
@@ -1071,7 +961,6 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
           answered: state.answered,
           score: state.score,
           maxStreak: state.maxStreak,
-          roundsCleared: state.roundsCleared,
           flagged: state.flagged,
           durationSec,
           formulaCoins: computed.coins,
@@ -1129,10 +1018,8 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
         correct: state.correct,
         answered: state.answered,
         score: state.score,
-        win:
-          mode === 'sequence' ? state.roundsCleared >= 5 : state.correct >= 10,
+        win: state.correct >= 10,
         eligible: computed.eligible,
-        roundsCleared: state.roundsCleared,
         displayName: req.verifiedPrincipal?.displayName ?? null,
         meta: { runId: run.id, grade: state.grade, maxStreak: state.maxStreak },
         now,
@@ -1150,7 +1037,7 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
       targetId: run.id,
       status: 'SUCCESS',
       ipAddress: getClientIp(req),
-      detail: `Modes2 ${mode} run finished correct=${state.correct}/${state.answered} roundsCleared=${state.roundsCleared} granted=${coinsGranted}c/${xpGranted}xp eligible=${computed.eligible} weekendMultiplier=${weekendMultiplier}`,
+      detail: `Modes2 ${mode} run finished correct=${state.correct}/${state.answered} granted=${coinsGranted}c/${xpGranted}xp eligible=${computed.eligible} weekendMultiplier=${weekendMultiplier}`,
     });
     return { run: saved, summary };
   };
@@ -1165,19 +1052,6 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
       flatCoins: MODES2_RULES.mental.flatCoins,
       flatXp: MODES2_RULES.mental.flatXp,
       minCorrect: 3,
-    },
-    sequence: {
-      labelTh: MODES2_RULES.sequence.labelTh,
-      startLength: SEQUENCE_START_LENGTH,
-      lives: SEQUENCE_LIVES,
-      roundCap: SEQUENCE_ROUND_CAP,
-      recallSec: SEQUENCE_RECALL_SEC,
-      maxCoinsPerRun: MODES2_RULES.sequence.maxCoinsPerRun,
-      maxXpPerRun: MODES2_RULES.sequence.maxXpPerRun,
-      dailySourceCap: MODES2_RULES.sequence.dailySourceCap,
-      flatCoins: MODES2_RULES.sequence.flatCoins,
-      flatXp: MODES2_RULES.sequence.flatXp,
-      minRoundsCleared: 2,
     },
     vocab: {
       labelTh: MODES2_RULES.vocab.labelTh,
@@ -1212,7 +1086,12 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
 
   const parseMode = (req: Modes2Request, res: Res): Modes2Mode | null => {
     const mode = String(req.params.mode ?? '');
-    if (mode !== 'mental' && mode !== 'sequence' && mode !== 'vocab') {
+    if (mode === 'sequence') {
+      // Sequence memory was removed; old clients get 410, not a playable run.
+      fail(res, 410, 'โหมดความจำลำดับถูกถอดออกแล้ว', 'MODE_REMOVED');
+      return null;
+    }
+    if (mode !== 'mental' && mode !== 'vocab') {
       fail(res, 400, 'โหมดเกมไม่ถูกต้อง', 'INVALID_MODE');
       return null;
     }
@@ -1238,9 +1117,7 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
     if (mode === 'vocab' && !dealVocab(principal.id, state, now)) {
       return fail(res, 503, 'คลังคำศัพท์ไม่พร้อมใช้งาน กรุณาลองใหม่', 'VOCAB_UNAVAILABLE');
     }
-    if (mode === 'sequence') dealSequence(state, now);
-    const deadlineAt =
-      mode === 'sequence' ? state.recallDeadlineAt : now + MODES2_DURATION_SEC * 1000;
+    const deadlineAt = now + MODES2_DURATION_SEC * 1000;
 
     // A new run abandons the prior playing run of the same mode.
     db.prepare(
@@ -1300,80 +1177,6 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
         return fail(res, 409, 'รอบนี้ถูกยกเลิกแล้ว', 'RUN_ABANDONED', { abandoned: true });
       }
       const body = (req.body ?? {}) as Record<string, unknown>;
-
-      /* ----- sequence answer ----- */
-      if (mode === 'sequence') {
-        const round = body.round;
-        if (!Number.isInteger(round) || round !== state.round) {
-          return fail(res, 409, 'รอบนี้ตอบไปแล้วหรือลำดับรอบไม่ถูกต้อง', 'DUPLICATE_ANSWER');
-        }
-        if (
-          !Array.isArray(body.sequence) ||
-          body.sequence.some((v) => typeof v !== 'string' && typeof v !== 'number')
-        ) {
-          return fail(res, 400, 'รูปแบบลำดับคำตอบไม่ถูกต้อง', 'INVALID_SEQUENCE');
-        }
-        if (now < state.showStartedAt + state.showMs) {
-          return fail(res, 409, 'รอดูจนจบก่อนแล้วค่อยตอบ', 'TOO_EARLY', {
-            retryAfterMs: state.showStartedAt + state.showMs - now,
-          });
-        }
-        const submitted = (body.sequence as Array<string | number>).map((v) => String(v));
-        const expected = state.sequence.map((item) => item.value);
-        const timeout = now > state.recallDeadlineAt + GRACE_MS;
-        const correct =
-          !timeout &&
-          submitted.length === expected.length &&
-          submitted.every((value, i) => value === expected[i]);
-        state.answered += 1;
-        if (correct) {
-          state.roundsCleared += 1;
-          state.correct = state.roundsCleared;
-          state.streak += 1;
-          state.maxStreak = Math.max(state.maxStreak, state.streak);
-          state.score += state.length * 10;
-          state.length += 1;
-        } else {
-          state.lives -= 1;
-          state.streak = 0;
-          state.length = Math.max(SEQUENCE_START_LENGTH, state.length - 1);
-        }
-        const finished = state.lives <= 0 || state.round >= SEQUENCE_ROUND_CAP;
-        if (finished) {
-          const { summary } = finalizeRun(run, state, now, req);
-          return res.json({
-            ok: true,
-            correct,
-            flagged: false,
-            timeout,
-            ...answerBase(state),
-            lives: state.lives,
-            round: state.round,
-            timeLeftSec: 0,
-            finished: true,
-            nextPrompt: null,
-            summary,
-            correctSequence: expected,
-          });
-        }
-        state.round += 1;
-        dealSequence(state, now);
-        saveRun(run, state, { deadlineAt: state.recallDeadlineAt }, now);
-        return res.json({
-          ok: true,
-          correct,
-          flagged: false,
-          timeout,
-          ...answerBase(state),
-          lives: state.lives,
-          round: state.round,
-          timeLeftSec: Math.max(0, Math.ceil((state.recallDeadlineAt - now) / 1000)),
-          finished: false,
-          nextPrompt: sequencePrompt(state),
-          summary: null,
-          correctSequence: expected,
-        });
-      }
 
       /* ----- mental / vocab answer ----- */
       const index = body.index;
@@ -1492,11 +1295,7 @@ export function registerGameModes2Routes(router: Router, deps: GameModes2Deps): 
       if (run.status === 'abandoned') {
         return fail(res, 409, 'รอบนี้ถูกยกเลิกแล้ว', 'RUN_ABANDONED', { abandoned: true });
       }
-      if (
-        mode !== 'sequence' &&
-        run.deadline_at !== null &&
-        now >= run.deadline_at
-      ) {
+      if (run.deadline_at !== null && now >= run.deadline_at) {
         state.expiredNaturally = true;
       }
       // Idempotent: finalizeRun returns the stored summary for finished runs.

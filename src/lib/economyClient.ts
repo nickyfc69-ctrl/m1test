@@ -1,5 +1,6 @@
 import { firebaseAuth } from './firebaseClient';
 import {
+  CHEST_SPIN_COST,
   PET_ACCESSORIES,
   loadArenaProfile,
   saveArenaProfile,
@@ -67,7 +68,7 @@ export interface EconomyCaps {
 export interface EconomyChestInfo {
   opensToday: number;
   maxOpens: number;
-  freeAvailable: boolean;
+  /** ราคาเปิดครั้งถัดไป (จ่ายเหรียญทุกครั้ง ไม่มีเปิดฟรี) */
   nextCost: number;
 }
 
@@ -90,7 +91,6 @@ export interface EconomyReward {
   coinsAwarded: number;
   xpAwarded: number;
   costPaid: number;
-  usedFreeDaily: boolean;
   accessoryAwarded?: string;
   powerUpAwarded?: Record<string, number>;
 }
@@ -226,8 +226,9 @@ export function normalizeEconomyState(raw: unknown): EconomyState | null {
     chest: {
       opensToday: Math.max(0, num(chest.opensToday)),
       maxOpens: Math.max(0, num(chest.maxOpens, 3)),
-      freeAvailable: chest.freeAvailable === true,
-      nextCost: Math.max(0, num(chest.nextCost)),
+      // เปิดหีบจ่ายเหรียญทุกครั้ง: ไม่รับค่าสถานะเปิดฟรีจากเซิร์ฟเวอร์/แคชเก่า
+      // ถ้าเซิร์ฟเวอร์ไม่ส่งราคา (หรือส่ง 0) ใช้ราคาเปิดมาตรฐาน 80 เหรียญ
+      nextCost: num(chest.nextCost) > 0 ? num(chest.nextCost) : CHEST_SPIN_COST,
     },
     catalog: asRecord(rec.catalog),
   };
@@ -247,7 +248,6 @@ function normalizeReward(raw: unknown): EconomyReward {
     ),
     xpAwarded: Math.max(0, num(reward.xpAwarded, num(reward.rewardXp, num(rec.xpAwarded)))),
     costPaid: Math.max(0, num(reward.costPaid, num(rec.costPaid))),
-    usedFreeDaily: reward.usedFreeDaily === true || rec.usedFreeDaily === true,
     accessoryAwarded:
       typeof reward.accessoryAwarded === 'string' ? reward.accessoryAwarded : undefined,
     powerUpAwarded: asRecord(reward.powerUpAwarded)
@@ -287,7 +287,7 @@ export function catalogPrice(
       }
     }
   }
-  // catalog แบบแบน: { petTreat: 25, chestNextCost: 80 }
+  // catalog แบบแบน: { chestNextCost: 80 }
   const flat = catalog[itemId];
   if (typeof flat === 'number' && Number.isFinite(flat)) return Math.floor(flat);
   return null;
@@ -507,16 +507,6 @@ export async function openEconomyChest(
   userId: string
 ): Promise<{ state: EconomyState; reward: EconomyReward }> {
   const data = await economyApi('/api/economy/chest/open', {
-    method: 'POST',
-    body: { idempotencyKey: newIdempotencyKey() },
-  });
-  return { state: await stateFromResponse(userId, data), reward: normalizeReward(data) };
-}
-
-export async function treatEconomyPet(
-  userId: string
-): Promise<{ state: EconomyState; reward: EconomyReward }> {
-  const data = await economyApi('/api/economy/pet/treat', {
     method: 'POST',
     body: { idempotencyKey: newIdempotencyKey() },
   });

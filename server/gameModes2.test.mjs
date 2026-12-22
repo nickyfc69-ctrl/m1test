@@ -1,5 +1,5 @@
 /**
- * Integration tests for modes2 (mental/sequence/vocab), weekend event,
+ * Integration tests for modes2 (mental/vocab; sequence removed -> 410), weekend event,
  * classroom league, missions/badges hooks. Run with:
  *   npx tsx server/gameModes2.test.mjs
  * In-memory SQLite + fake requireVerifiedUser + fake clock + seeded RNG.
@@ -11,7 +11,6 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   registerGameModes2Routes,
   generateMentalQuestion,
-  generateSequence,
   parseNumericAnswer,
   isVocabAnswerCorrect,
   computeModes2Reward,
@@ -193,15 +192,6 @@ async function answerVocab(env, uid, runId, prompt, { advanceMs = 1000, raw = nu
   });
 }
 
-async function answerSequence(env, uid, runId, prompt, { correct = true, extraMs = 500 } = {}) {
-  env.advance(prompt.showMs + extraMs);
-  const values = prompt.sequence.map((item) => item.value);
-  return env.call('POST', `/game/modes2/sequence/${runId}/answer`, uid, {
-    round: prompt.round,
-    sequence: correct ? values : values.map(() => 'ผิดแน่นอน'),
-  });
-}
-
 try {
   /* ================= pure helpers ================= */
   console.log('pure helpers');
@@ -227,21 +217,11 @@ try {
     }
     check(`mental generation ${grade} finite${grade === 'P4' ? ' integer' : ''}`, okGen);
   }
-  const seq = generateSequence(10, 5, mulberry32(3));
-  eq('sequence length', seq.length, 10);
-  check('sequence item shape', seq.every((i) => i.value && i.label && i.color));
-  check('sequence no adjacent dup', seq.every((v, i) => i === 0 || v.value !== seq[i - 1].value));
-
   const capReward = computeModes2Reward('mental', {
     correct: 30, answered: 30, maxStreak: 30, roundsCleared: 0, flagged: 0,
     durationSec: 60, expiredNaturally: true,
   });
   eq('mental per-run caps 40/60', `${capReward.coins}/${capReward.xp}`, '40/60');
-  const seqReward = computeModes2Reward('sequence', {
-    correct: 15, answered: 15, maxStreak: 15, roundsCleared: 15, flagged: 0,
-    durationSec: 120, expiredNaturally: false,
-  });
-  eq('sequence per-run caps 40/60', `${seqReward.coins}/${seqReward.xp}`, '40/60');
   eq('diminishing half', applyModes2Diminishing('vocab', 35, 45, 3).coins, 17);
   eq('diminishing flat 8/12', (() => { const d = applyModes2Diminishing('mental', 39, 51, 6); return `${d.coins}/${d.xp}`; })(), '8/12');
 
@@ -268,17 +248,23 @@ try {
   eq('me ok', r.json.ok, true);
   eq('me weekend Mon inactive', `${r.json.weekend.enabled}/${r.json.weekend.isWeekend}/${r.json.weekend.active}/${r.json.weekend.multiplier}`, 'true/false/false/1');
   eq('me rules mental', `${r.json.rules.mental.durationSec}/${r.json.rules.mental.maxCoinsPerRun}/${r.json.rules.mental.dailySourceCap}`, '60/40/120');
-  eq('me rules sequence', `${r.json.rules.sequence.startLength}/${r.json.rules.sequence.lives}/${r.json.rules.sequence.roundCap}`, '3/3/15');
+  eq('me rules no sequence', r.json.rules.sequence, undefined);
   eq('me rules vocab deck', r.json.rules.vocab.deckSize, 188);
   eq('me league empty', `${r.json.league.myTeam}/${r.json.league.teams.length}`, 'null/0');
   r = await call('POST', '/game/modes2/nope/start', 'u-me', {});
   eq('invalid mode 400', r.status, 400);
   env.gateBlockedFor.add('u-gated');
-  for (const mode of ['mental', 'sequence', 'vocab']) {
+  for (const mode of ['mental', 'vocab']) {
     r = await call('POST', `/game/modes2/${mode}/start`, 'u-gated', {});
     eq(`gate blocks ${mode} start 403`, r.status, 403);
   }
   env.gateBlockedFor.delete('u-gated');
+  console.log('sequence removed -> 410');
+  for (const path of ['/game/modes2/sequence/start', '/game/modes2/sequence/x/answer', '/game/modes2/sequence/x/finish', '/game/modes2/sequence/x/abandon']) {
+    r = await call('POST', path, 'u-me', {});
+    eq(`sequence ${path.split('/').pop()} 410`, r.status, 410);
+    eq('sequence removed code', r.json.code, 'MODE_REMOVED');
+  }
 
   console.log('mental flow: secret, streak/score, duplicate, reward, badge, idempotent finish');
   const m = await playMental12(env, 'u-mental');
@@ -443,83 +429,6 @@ try {
   eq('cycle seen = keep20 + 1 dealt', cycleSeen, 21);
   await call('POST', `/game/modes2/vocab/${cycleRun}/abandon`, 'u-cycle', {});
 
-  console.log('sequence flow: too-early, grow, duplicate, wrong loses life, reward, badge');
-  r = await call('POST', '/game/modes2/sequence/start', 'u-seq', {});
-  const seqRun = r.json.runId;
-  prompt = r.json.prompt;
-  eq('sequence start round/len/lives', `${prompt.round}/${prompt.sequence.length}/${prompt.lives}`, '1/3/3');
-  eq('sequence showMs len3', prompt.showMs, 2800);
-  eq('sequence recallSec 30', prompt.recallSec, 30);
-  r = await call('POST', `/game/modes2/sequence/${seqRun}/answer`, 'u-seq', {
-    round: 1, sequence: prompt.sequence.map((i) => i.value),
-  });
-  eq('sequence too-early 409', r.status, 409);
-  eq('sequence too-early code', r.json.code, 'TOO_EARLY');
-  let ans = await answerSequence(env, 'u-seq', seqRun, prompt);
-  eq('sequence round1 correct', ans.json.correct, true);
-  eq('sequence score len3 x10', ans.json.score, 30);
-  prompt = ans.json.nextPrompt;
-  eq('sequence grows to len4 round2', `${prompt.round}/${prompt.sequence.length}`, '2/4');
-  r = await call('POST', `/game/modes2/sequence/${seqRun}/answer`, 'u-seq', {
-    round: 1, sequence: ['x'],
-  });
-  eq('sequence duplicate round 409', r.status, 409);
-  ans = await answerSequence(env, 'u-seq', seqRun, prompt, { correct: false });
-  eq('sequence wrong order rejected', ans.json.correct, false);
-  eq('sequence wrong loses life', ans.json.lives, 2);
-  prompt = ans.json.nextPrompt;
-  eq('sequence length drops to 3', prompt.sequence.length, 3);
-  for (let i = 0; i < 4; i++) {
-    ans = await answerSequence(env, 'u-seq', seqRun, prompt);
-    prompt = ans.json.nextPrompt;
-  }
-  eq('sequence roundsCleared 5', ans.json.correctCount, 5);
-  r = await call('POST', `/game/modes2/sequence/${seqRun}/finish`, 'u-seq', {});
-  eq('sequence summary roundsCleared', r.json.summary.roundsCleared, 5);
-  eq('sequence coins 23', r.json.summary.coinsGranted, 23);
-  eq('sequence xp 28', r.json.summary.xpGranted, 28);
-  eq('sequence score 210', r.json.summary.score, 210);
-  r = await call('GET', '/game/expansion/me', 'u-seq');
-  eq('badge first-win-sequence earned', r.json.badges.find((b) => b.id === 'first-win-sequence').earned, true);
-
-  console.log('sequence lives end + recall timeout');
-  r = await call('POST', '/game/modes2/sequence/start', 'u-seqfail', {});
-  const failRun = r.json.runId;
-  prompt = r.json.prompt;
-  for (let i = 0; i < 3; i++) {
-    ans = await answerSequence(env, 'u-seqfail', failRun, prompt, { correct: false });
-    prompt = ans.json.nextPrompt;
-  }
-  eq('sequence lives 0 finished', `${ans.json.lives}/${ans.json.finished}`, '0/true');
-  eq('sequence fail ineligible coins 0', ans.json.summary.coinsGranted, 0);
-  eq('sequence fail eligible false', ans.json.summary.eligible, false);
-
-  r = await call('POST', '/game/modes2/sequence/start', 'u-seqtimeout', {});
-  const seqTimeoutRun = r.json.runId;
-  prompt = r.json.prompt;
-  env.advance(prompt.showMs + 33000);
-  r = await call('POST', `/game/modes2/sequence/${seqTimeoutRun}/answer`, 'u-seqtimeout', {
-    round: prompt.round, sequence: prompt.sequence.map((i) => i.value),
-  });
-  eq('sequence recall timeout', r.json.timeout, true);
-  eq('sequence timeout counts wrong', r.json.correct, false);
-  eq('sequence timeout loses life', r.json.lives, 2);
-  await call('POST', `/game/modes2/sequence/${seqTimeoutRun}/abandon`, 'u-seqtimeout', {});
-
-  console.log('sequence round cap 15 clears, per-run caps');
-  r = await call('POST', '/game/modes2/sequence/start', 'u-seqcap', {});
-  const capRun = r.json.runId;
-  prompt = r.json.prompt;
-  for (let i = 0; i < 15; i++) {
-    ans = await answerSequence(env, 'u-seqcap', capRun, prompt);
-    prompt = ans.json.nextPrompt;
-  }
-  eq('sequence cap finished', ans.json.finished, true);
-  eq('sequence cap roundsCleared 15', ans.json.summary.roundsCleared, 15);
-  eq('sequence cap score 1500', ans.json.summary.score, 1500);
-  eq('sequence cap coins 40', ans.json.summary.coinsGranted, 40);
-  eq('sequence cap xp 60', ans.json.summary.xpGranted, 60);
-
   console.log('diminishing + per-mode source cap');
   for (let i = 0; i < 3; i++) {
     grantEconomyReward(db, {
@@ -549,6 +458,7 @@ try {
 
   console.log('missions count modes2 runs');
   const mu = 'u-missions2';
+  let ans;
   r = await call('POST', '/game/modes2/mental/start', mu, {});
   prompt = r.json.prompt;
   for (let i = 0; i < 4; i++) {
@@ -556,13 +466,6 @@ try {
     prompt = ans.json.nextPrompt;
   }
   await call('POST', `/game/modes2/mental/${r.json.runId}/finish`, mu, {});
-  r = await call('POST', '/game/modes2/sequence/start', mu, {});
-  prompt = r.json.prompt;
-  for (let i = 0; i < 2; i++) {
-    ans = await answerSequence(env, mu, r.json.runId, prompt);
-    prompt = ans.json.nextPrompt;
-  }
-  await call('POST', `/game/modes2/sequence/${r.json.runId}/finish`, mu, {});
   r = await call('POST', '/game/modes2/vocab/start', mu, {});
   prompt = r.json.prompt;
   for (let i = 0; i < 4; i++) {
@@ -571,13 +474,15 @@ try {
   }
   await call('POST', `/game/modes2/vocab/${r.json.runId}/finish`, mu, {});
   const progress = missionProgress(db, mu, bangkokDateKey(env.now()));
-  eq('missions soloRuns 3 modes2', progress.soloRuns, 3);
-  eq('missions matches 3 modes2', progress.matches, 3);
-  eq('missions distinctModes 3', progress.distinctModes, 3);
-  eq('missions correct 4+2+4', progress.correct, 10);
+  eq('missions soloRuns 2 modes2', progress.soloRuns, 2);
+  eq('missions matches 2 modes2', progress.matches, 2);
+  eq('missions distinctModes 2', progress.distinctModes, 2);
+  eq('missions correct 4+4', progress.correct, 8);
   r = await call('GET', '/game/expansion/me', mu);
   eq('mission solo1 claimable', r.json.missions.find((x) => x.id === 'solo1').claimable, true);
   check('solo1 label includes new modes', r.json.missions.find((x) => x.id === 'solo1').label.includes('คิดเลขไว'));
+  check('solo1 label excludes removed modes', !/ความจำลำดับ|จับจุดเปลี่ยน/.test(r.json.missions.find((x) => x.id === 'solo1').label));
+  check('no sequence/spot badges in catalog', !r.json.badges.some((b) => b.id === 'first-win-sequence' || b.id === 'spot_master'));
 
   console.log('classroom league');
   r = await call('POST', '/game/league/teams', 'u-student', { name: 'ห้อง ป.6/1' });
@@ -610,7 +515,7 @@ try {
 
   recordGameEvent(db, { uid: 'u-league1', eventId: 'league-e1', mode: 'mental', correct: 5, answered: 5, score: 500, now: env.now() });
   recordGameEvent(db, { uid: 'u-league2', eventId: 'league-e2', mode: 'vocab', correct: 3, answered: 5, score: 300, now: env.now() });
-  recordGameEvent(db, { uid: 'u-league3', eventId: 'league-e3', mode: 'sequence', correct: 5, answered: 5, score: 1000, roundsCleared: 5, now: env.now() });
+  recordGameEvent(db, { uid: 'u-league3', eventId: 'league-e3', mode: 'mental', correct: 5, answered: 5, score: 1000, now: env.now() });
 
   r = await call('GET', '/game/league', 'u-league1');
   eq('league weekKey Monday', r.json.weekKey, '2026-12-21');

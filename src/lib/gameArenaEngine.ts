@@ -50,18 +50,6 @@ export interface PetEvolutionInfo {
   nextStageLevel: number | null;
 }
 
-export interface ChestRewardResult {
-  id: string;
-  rarity: 'common' | 'rare' | 'epic';
-  titleTh: string;
-  detailTh: string;
-  coinsAwarded: number;
-  xpAwarded: number;
-  powerUpAwarded?: Partial<Record<PowerUpKey, number>>;
-  accessoryAwarded?: PetAccessoryId;
-  xpBoostAdded?: number;
-}
-
 export interface ArenaBossConfig {
   id: string;
   nameTh: string;
@@ -107,7 +95,6 @@ export interface GameArenaProfile {
   petName: string;
   petMood: 'happy' | 'excited' | 'cheering' | 'proud';
   petAffection: number;
-  petXpBoostRuns: number;
   equippedAccessory: PetAccessoryId | null;
   ownedAccessories: PetAccessoryId[];
   powerUps: Record<PowerUpKey, number>;
@@ -595,7 +582,6 @@ export function createInitialArenaProfile(): GameArenaProfile {
     petName: 'น้องส้มนักปราชญ์',
     petMood: 'happy',
     petAffection: 40,
-    petXpBoostRuns: 0,
     equippedAccessory: null,
     ownedAccessories: [],
     powerUps: {
@@ -653,7 +639,6 @@ export function loadArenaProfile(userId: string): GameArenaProfile {
         ? serverWallet.xp
         : Math.max(0, Math.min(1500, Math.floor(Number(parsed.xp) || 0))),
       petAffection: typeof parsed.petAffection === 'number' ? Math.max(0, Math.min(100, parsed.petAffection)) : base.petAffection,
-      petXpBoostRuns: typeof parsed.petXpBoostRuns === 'number' ? Math.max(0, parsed.petXpBoostRuns) : 0,
       bestTowerFloor: typeof parsed.bestTowerFloor === 'number' ? Math.max(0, parsed.bestTowerFloor) : 0,
       bestMatchScore: typeof parsed.bestMatchScore === 'number' ? Math.max(0, parsed.bestMatchScore) : 0,
       bestBombScore: typeof parsed.bestBombScore === 'number' ? Math.max(0, parsed.bestBombScore) : 0,
@@ -791,7 +776,7 @@ export function applyArenaRunCompletion(
   }
 
   // โหมดฝึกในเครื่องไม่ให้เหรียญ/XP: bonusCoins/bonusXp เป็นค่าแสดงผลเก่า ไม่นำไปบวกยอด
-  // ยอดจริงเปลี่ยนเฉพาะจากเซิร์ฟเวอร์ (แมตช์/ภารกิจ/หีบ/ขนมคู่หู)
+  // ยอดจริงเปลี่ยนเฉพาะจากเซิร์ฟเวอร์ (แมตช์/ภารกิจ/หีบ)
   void params.bonusCoins;
   void params.bonusXp;
   return syncBadges({
@@ -826,37 +811,29 @@ export function applyArenaRunCompletion(
   });
 }
 
-export function feedOrPlayWithPet(
-  profile: GameArenaProfile,
-  action: 'pet' | 'feed'
-): { ok: boolean; reason?: string; nextProfile: GameArenaProfile } {
-  if (action === 'pet') {
-    // ลูบหัวเป็นความผูกพันเชิงตกแต่งในเครื่องเท่านั้น ไม่เกี่ยวกับเหรียญ/XP
-    return {
-      ok: true,
-      nextProfile: syncBadges({
-        ...profile,
-        petAffection: Math.min(100, profile.petAffection + 10),
-        petMood: 'cheering',
-      }),
-    };
-  }
-  // ให้ขนมต้องทำผ่านเซิร์ฟเวอร์ (POST /api/economy/pet/treat) เท่านั้น
+/**
+ * ลูบหัวคู่หู: ความผูกพันเชิงตกแต่งในเครื่องเท่านั้น
+ * ไม่ให้เหรียญ/XP และไม่เรียกเซิร์ฟเวอร์
+ */
+export function petCompanionAffection(
+  profile: GameArenaProfile
+): { nextProfile: GameArenaProfile } {
   return {
-    ok: false,
-    reason: 'ต้องทำผ่านเซิร์ฟเวอร์ กรุณาเชื่อมต่ออินเทอร์เน็ตแล้วลองอีกครั้ง',
-    nextProfile: profile,
+    nextProfile: syncBadges({
+      ...profile,
+      petAffection: Math.min(100, profile.petAffection + 10),
+      petMood: 'cheering',
+    }),
   };
 }
 
 export const CHEST_SPIN_COST = 80;
-export const MAX_DAILY_CHEST_OPENS = 3; // 1 ฟรีประจำวัน + เปิดเพิ่มด้วยเหรียญสูงสุด 2 ครั้ง/วัน
+export const MAX_DAILY_CHEST_OPENS = 3; // เปิดด้วยเหรียญครั้งละ 80 สูงสุด 3 ครั้ง/วัน (ไม่มีเปิดฟรี)
 
 export function getDailyChestQuota(profile: GameArenaProfile): {
   usedToday: number;
   maxPerDay: number;
   remainingToday: number;
-  freeAvailable: boolean;
 } {
   const today = getBangkokDateKey();
   const usedToday =
@@ -867,30 +844,6 @@ export function getDailyChestQuota(profile: GameArenaProfile): {
     usedToday,
     maxPerDay: MAX_DAILY_CHEST_OPENS,
     remainingToday: Math.max(0, MAX_DAILY_CHEST_OPENS - usedToday),
-    freeAvailable: usedToday === 0,
-  };
-}
-
-export function isDailyFreeChestAvailable(profile: GameArenaProfile): boolean {
-  return getDailyChestQuota(profile).freeAvailable;
-}
-
-export function openArenaTreasureChest(
-  profile: GameArenaProfile
-): {
-  ok: boolean;
-  reason?: string;
-  nextProfile: GameArenaProfile;
-  reward?: ChestRewardResult;
-  usedFreeDaily?: boolean;
-  costPaid?: number;
-} {
-  // หีบสมบัติเปิดผ่านเซิร์ฟเวอร์ (POST /api/economy/chest/open) เท่านั้น
-  // ห้ามสุ่ม/ให้รางวัลในเครื่องอีกต่อไป
-  return {
-    ok: false,
-    reason: 'ต้องทำผ่านเซิร์ฟเวอร์ กรุณาเชื่อมต่ออินเทอร์เน็ตแล้วลองอีกครั้ง',
-    nextProfile: profile,
   };
 }
 

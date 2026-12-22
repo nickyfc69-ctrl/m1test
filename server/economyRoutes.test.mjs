@@ -127,7 +127,8 @@ try {
   eq('default skin equipped', r.json.inventory.equippedSkin, 'skin-cat-student');
   eq('default frame equipped', r.json.inventory.equippedFrame, 'frame-basic');
   eq('caps dateKey', r.json.caps.dateKey, bangkokDateKey());
-  eq('chest free', r.json.chest.freeAvailable, true);
+  eq('chest no free open', r.json.chest.freeAvailable, false);
+  eq('chest nextCost 80 from first open', r.json.chest.nextCost, 80);
   eq('chest maxOpens', r.json.chest.maxOpens, 3);
   check('catalog skins', r.json.catalog.skins.length === 9);
   check('missions listed', r.json.missions.length === 8);
@@ -314,8 +315,9 @@ try {
   eq('incomplete mission 409', r.status, 409);
   eq('incomplete code', r.json.code, 'MISSION_INCOMPLETE');
 
-  console.log('chest quota + replay');
-  await call('POST', '/economy/legacy-import', 'u-chest', { coins: 500, xp: 0 });
+  console.log('chest paid-only quota + replay');
+  r = await call('POST', '/economy/legacy-import', 'u-chest', { coins: 500, xp: 0 });
+  const chestStartCoins = r.json.wallet.coins;
   const opens = [];
   for (let i = 0; i < 3; i++) {
     r = await call('POST', '/economy/chest/open', 'u-chest', { idempotencyKey: `chest-open-${i}` });
@@ -323,6 +325,9 @@ try {
     eq(`chest open ${i + 1} ok`, r.json.ok, true);
     check(`chest reward shape ${i + 1}`, typeof r.json.reward.id === 'string' && typeof r.json.reward.coinsAwarded === 'number');
   }
+  eq('chest first open charged 80 (no free)', opens[0].json.wallet.coins, chestStartCoins - 80 + opens[0].json.reward.coinsAwarded);
+  eq('chest freeAvailable false after first open', opens[0].json.chest.freeAvailable, false);
+  eq('chest nextCost still 80 after first open', opens[0].json.chest.nextCost, 80);
   eq('chest opensToday 3', opens[2].json.chest.opensToday, 3);
   eq('chest free gone', opens[2].json.chest.freeAvailable, false);
   r = await call('POST', '/economy/chest/open', 'u-chest', { idempotencyKey: 'chest-open-3' });
@@ -340,7 +345,7 @@ try {
     eq(`pet treat ${i + 1} ok`, r.json.ok, true);
   }
   eq('pet wallet 90-75', r.json.wallet.coins, 15);
-  eq('pet xp 45', r.json.wallet.xp, 45);
+  eq('pet treat cosmetic: xp 0 (no XP reward)', r.json.wallet.xp, 0);
   r = await call('POST', '/economy/pet/treat', 'u-pet', { idempotencyKey: 'pet-treat-3' });
   eq('pet 4th 409', r.status, 409);
   eq('pet quota code', r.json.code, 'PET_TREAT_QUOTA_REACHED');

@@ -25,7 +25,6 @@ import {
   Layers,
   Star,
   Smile,
-  Fish,
   PackageOpen,
   ShieldAlert,
   History,
@@ -76,7 +75,7 @@ import {
   TREASURE_CHEST_IMAGE_SRC,
   applyArenaAnswerProgress,
   applyArenaRunCompletion,
-  feedOrPlayWithPet,
+  petCompanionAffection,
   getDailyChestQuota,
   getLevelInfo,
   getPetEvolution,
@@ -134,7 +133,6 @@ import {
   loadCachedEconomy,
   openEconomyChest,
   purchaseEconomyItem,
-  treatEconomyPet,
 } from '../lib/economyClient';
 import {
   CoinBreakdownItem,
@@ -640,13 +638,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         usedToday: economy.chest.opensToday,
         maxPerDay: economy.chest.maxOpens,
         remainingToday: Math.max(0, economy.chest.maxOpens - economy.chest.opensToday),
-        freeAvailable: economy.chest.freeAvailable,
-        nextCost: economy.chest.nextCost,
+        // จ่ายเหรียญทุกครั้ง ไม่มีเปิดฟรี (กันเซิร์ฟเวอร์/แคชเก่าส่งราคาศูนย์)
+        nextCost: economy.chest.nextCost > 0 ? economy.chest.nextCost : CHEST_SPIN_COST,
       };
     }
     return { ...getDailyChestQuota(profile), nextCost: CHEST_SPIN_COST };
   }, [economy, profile]);
-  const freeDailyChestReady = chestQuota.freeAvailable;
   const unclaimedQuestCount = useMemo(
     () => (economy ? economy.missions.filter((m) => m.claimable).length : 0),
     [economy]
@@ -1492,39 +1489,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
     playCoinCollect();
   };
 
-  const handlePetAction = (action: 'pet' | 'feed') => {
-    if (action === 'pet') {
-      const res = feedOrPlayWithPet(profile, 'pet');
-      playPetHappy();
-      commitProfile(() => res.nextProfile);
-      showToast(`${profile.petName} ดีใจมาก! ความผูกพันเพิ่มเป็น ${res.nextProfile.petAffection}/100`);
-      return;
-    }
-    // ให้ขนม: หักเหรียญ/ให้ XP บนเซิร์ฟเวอร์เท่านั้น ความผูกพันเป็นค่าตกแต่งในเครื่อง
-    void (async () => {
-      const ok = await runEconomyAction(
-        'pet-treat',
-        async () => (await treatEconomyPet(userId)).state,
-        `ให้ขนมปลา ${profile.petName} แล้ว! เซิร์ฟเวอร์อัปเดตยอดให้เรียบร้อย`
-      );
-      if (ok) {
-        playPetHappy();
-        commitProfile((prev) => ({
-          ...prev,
-          petAffection: Math.min(100, prev.petAffection + 30),
-          petMood: 'excited',
-        }));
-        void logUserActivityEvent({
-          category: 'GAME',
-          eventType: 'PET_FEED',
-          moduleKey: 'game_arena',
-          screenLabel: 'ดูแลคู่หูสัตว์เลี้ยง',
-          activityState: 'IN_GAME',
-          title: `ให้ขนมปลา ${profile.petName}`,
-          detail: 'ทำรายการผ่านเซิร์ฟเวอร์',
-        });
-      }
-    })();
+  // ลูบหัวเป็นความผูกพันเชิงตกแต่งเท่านั้น ไม่ให้เหรียญ/XP
+  const handlePetCompanion = () => {
+    const res = petCompanionAffection(profile);
+    playPetHappy();
+    commitProfile(() => res.nextProfile);
+    showToast(`${profile.petName} ดีใจมาก! ความผูกพันเพิ่มเป็น ${res.nextProfile.petAffection}/100`);
   };
 
   const handleOpenTreasureChest = () => {
@@ -1549,10 +1519,10 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
           category: 'GAME',
           eventType: 'TREASURE_CHEST_OPEN',
           moduleKey: 'game_arena',
-          screenLabel: 'เปิดหีบสมบัติประจำวัน',
+          screenLabel: 'เปิดหีบสมบัติ',
           activityState: 'IN_GAME',
           title: `เปิดหีบสมบัติได้: ${reward.titleTh}`,
-          detail: `${reward.usedFreeDaily ? 'ฟรีประจำวัน' : `จ่าย ${reward.costPaid} เหรียญ`} · คงเหลือ ${state.wallet.coins} เหรียญ`,
+          detail: `จ่าย ${reward.costPaid > 0 ? reward.costPaid : CHEST_SPIN_COST} เหรียญ · คงเหลือ ${state.wallet.coins} เหรียญ`,
         });
       } catch (err) {
         if (isEconomyOfflineError(err)) setEconomyOffline(true);
@@ -2693,24 +2663,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 </div>
               </div>
 
-              {/* Interactive Pet Care Controls */}
+              {/* Pet companion (cosmetic affection only, no XP/coin rewards) */}
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => handlePetAction('pet')}
+                  onClick={handlePetCompanion}
                   className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 whitespace-nowrap"
                 >
                   <Smile className="h-3.5 w-3.5 text-amber-600" />
                   ลูบหัว (ผูกพัน {profile.petAffection}/100)
-                </button>
-                <button
-                  type="button"
-                  disabled={economyOffline || economyBusy !== null}
-                  onClick={() => handlePetAction('feed')}
-                  className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-900 transition-colors hover:bg-amber-100 whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  <Fish className="h-3.5 w-3.5 text-amber-700" />
-                  ให้ขนมปลา ({catalogPrice(economy, ['petTreat', 'treat', 'pet'], 'petTreat') ?? catalogPrice(economy, ['pet'], 'treat') ?? 25} เหรียญ · ผ่านเซิร์ฟเวอร์)
                 </button>
               </div>
             </div>
@@ -2781,8 +2742,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             {
               key: 'quests',
               label:
-                freeDailyChestReady || unclaimedQuestCount > 0
-                  ? `หีบสมบัติ & ภารกิจ (${(freeDailyChestReady ? 1 : 0) + unclaimedQuestCount})`
+                unclaimedQuestCount > 0
+                  ? `หีบสมบัติ & ภารกิจ (${unclaimedQuestCount})`
                   : 'หีบสมบัติ & ภารกิจ',
               icon: Gift,
             },
@@ -3228,15 +3189,13 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 </div>
                 <div>
                   <div className="text-xs font-semibold text-amber-300 tabular-nums">
-                    หีบสมบัติประจำวัน (เซิร์ฟเวอร์) · โควตาวันนี้ {chestQuota.usedToday}/{chestQuota.maxPerDay} ครั้ง
+                    หีบสมบัติ (เซิร์ฟเวอร์) · โควตาวันนี้ {chestQuota.usedToday}/{chestQuota.maxPerDay} ครั้ง
                   </div>
                   <h2 className="mt-0.5 text-lg font-bold sm:text-xl">
                     ลุ้นรางวัลจากเซิร์ฟเวอร์ ทั้งเหรียญ XP ไอเทม และของแต่งตัวคู่หู!
                   </h2>
                   <p className="mt-1 text-xs text-slate-300">
-                    {freeDailyChestReady
-                      ? 'วันนี้มีหีบฟรีรออยู่ เปิดได้เลย'
-                      : `เปิดเพิ่มครั้งถัดไปใช้ ${chestQuota.nextCost} เหรียญ`} · จำกัดรวม {chestQuota.maxPerDay} ครั้ง/วัน เซิร์ฟเวอร์เป็นผู้สุ่มและให้รางวัล
+                    เปิดครั้งถัดไปใช้ {chestQuota.nextCost} เหรียญ · จำกัดรวม {chestQuota.maxPerDay} ครั้ง/วัน เซิร์ฟเวอร์เป็นผู้สุ่มและให้รางวัล
                   </p>
                 </div>
               </div>
@@ -3245,18 +3204,12 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
                 type="button"
                 disabled={economyOffline || economyBusy !== null || chestQuota.remainingToday <= 0}
                 onClick={handleOpenTreasureChest}
-                className={`inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-bold transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-300 ${
-                  freeDailyChestReady
-                    ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
-                    : 'bg-white text-slate-900 hover:bg-slate-100'
-                }`}
+                className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-xl bg-white px-5 py-2.5 text-sm font-bold text-slate-900 transition-colors whitespace-nowrap hover:bg-slate-100 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-300"
               >
                 <PackageOpen className="h-4 w-4" />
                 {chestQuota.remainingToday <= 0
                   ? `ครบโควตาวันนี้แล้ว (${chestQuota.usedToday}/${chestQuota.maxPerDay})`
-                  : freeDailyChestReady
-                  ? 'เปิดหีบฟรีประจำวัน!'
-                  : `เปิดหีบเพิ่ม (${chestQuota.nextCost} เหรียญ · เหลือ ${chestQuota.remainingToday} ครั้ง)`}
+                  : `เปิดหีบ (${chestQuota.nextCost} เหรียญ · เหลือ ${chestQuota.remainingToday} ครั้ง)`}
               </button>
             </div>
 
@@ -3600,7 +3553,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         />
       )}
 
-      {/* TAB: SCIENCE LAB / LISTENING / SPOT THE CHANGE / GUILD */}
+      {/* TAB: SCIENCE LAB / LISTENING / GUILD */}
       {hubTab === 'modes4' && (
         <GameModes4Panel
           userId={userId}

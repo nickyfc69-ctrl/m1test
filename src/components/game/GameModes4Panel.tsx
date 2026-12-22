@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   answerModes4,
   abandonModes4Run,
-  advanceModes4Run,
   claimGuildMission,
   createGuild,
   fetchGuildMe,
@@ -18,7 +17,6 @@ import {
   type Modes4Mode,
   type Modes4Prompt,
   type Modes4Summary,
-  type SpotCell,
 } from '../../lib/gameModes4Client';
 import {
   playClickSound,
@@ -38,9 +36,9 @@ import {
 import GameSoundToggle from './GameSoundToggle';
 
 /**
- * ห้องทดลองวิทยาศาสตร์ / ฟังเสียงคำศัพท์ / จับผิดภาพจำ / กิลด์
- * ทุกอย่างตัดสินฝั่งเซิร์ฟเวอร์ หน้าจอนี้ส่งเฉพาะคำตอบที่เลือก/พิมพ์/แตะ
- * ตัวจับเวลาเริ่มจาก timeLeftSec / showMs ที่เซิร์ฟเวอร์ส่งมาเท่านั้น
+ * ห้องทดลองวิทยาศาสตร์ / ฟังเสียงคำศัพท์ / กิลด์
+ * ทุกอย่างตัดสินฝั่งเซิร์ฟเวอร์ หน้าจอนี้ส่งเฉพาะคำตอบที่เลือก/พิมพ์
+ * ตัวจับเวลาเริ่มจาก timeLeftSec ที่เซิร์ฟเวอร์ส่งมาเท่านั้น
  * ไม่ใช้เวลานาฬิกาของเครื่องตัดสินเส้นตาย
  */
 
@@ -53,135 +51,9 @@ interface Props {
 const MODE_LABELS: Record<Modes4Mode, string> = {
   science: '🔬 ห้องทดลองวิทยาศาสตร์',
   listening: '🎧 ฟังเสียงคำศัพท์',
-  spot: '👁️ จับผิดภาพจำ',
 };
 
 const CHOICE_LABELS = ['ก', 'ข', 'ค', 'ง', 'จ', 'ฉ'];
-
-// ===== spot shapes (SVG, no emoji) =====
-
-// Vivid, mutually distinct fills. CSS named colors were too close
-// (pink/red, teal/green/blue) and made changes hard to see.
-const SPOT_COLOR_HEX: Record<string, string> = {
-  red: '#ef4444',
-  blue: '#2563eb',
-  green: '#22c55e',
-  yellow: '#facc15',
-  purple: '#a855f7',
-  orange: '#f97316',
-  pink: '#ec4899',
-  teal: '#14b8a6',
-};
-
-function ShapeSvg({ shape, color }: { shape: string; color: string }) {
-  const fill = SPOT_COLOR_HEX[color] ?? color ?? '#38bdf8';
-  const common = { fill, stroke: 'rgba(255,255,255,0.35)', strokeWidth: 2 };
-  return (
-    <svg viewBox="0 0 100 100" className="h-full w-full" aria-hidden="true" focusable="false">
-      {shape === 'square' ? (
-        <rect x={14} y={14} width={72} height={72} rx={8} {...common} />
-      ) : shape === 'triangle' ? (
-        <polygon points="50,12 90,86 10,86" {...common} />
-      ) : shape === 'diamond' ? (
-        <polygon points="50,8 90,50 50,92 10,50" {...common} />
-      ) : shape === 'star' ? (
-        <polygon
-          points="50,10 59.4,37.1 88,37.6 65.2,54.9 73.5,82.4 50,66 26.5,82.4 34.8,54.9 12,37.6 40.6,37.1"
-          {...common}
-        />
-      ) : shape === 'heart' ? (
-        <path
-          d="M50 86 C20 62 10 44 10 30 C10 16 20 8 32 8 C42 8 48 14 50 20 C52 14 58 8 68 8 C80 8 90 16 90 30 C90 44 80 62 50 86 Z"
-          {...common}
-        />
-      ) : shape === 'hexagon' ? (
-        <polygon points="50,8 86,29 86,71 50,92 14,71 14,29" {...common} />
-      ) : shape === 'cross' ? (
-        // กากบาท must render as a plus/cross — previously it fell through
-        // to the circle default, so cross->circle changes were invisible.
-        <polygon
-          points="38,10 62,10 62,38 90,38 90,62 62,62 62,90 38,90 38,62 10,62 10,38 38,38"
-          {...common}
-        />
-      ) : (
-        <circle cx={50} cy={50} r={38} {...common} />
-      )}
-    </svg>
-  );
-}
-
-function HeartSvg({ filled }: { filled: boolean }) {
-  return (
-    <svg viewBox="0 0 100 100" className="h-5 w-5" aria-hidden="true" focusable="false">
-      <path
-        d="M50 86 C20 62 10 44 10 30 C10 16 20 8 32 8 C42 8 48 14 50 20 C52 14 58 8 68 8 C80 8 90 16 90 30 C90 44 80 62 50 86 Z"
-        fill={filled ? '#f43f5e' : '#334155'}
-        stroke={filled ? '#fda4af' : '#475569'}
-        strokeWidth={3}
-      />
-    </svg>
-  );
-}
-
-/** gridSize may be the side length or the total cell count — derive columns from the grid itself. */
-function spotColumns(grid: SpotCell[], gridSize: number): number {
-  const n = grid.length;
-  if (gridSize > 0 && gridSize * gridSize === n) return gridSize;
-  const root = Math.round(Math.sqrt(n));
-  if (root * root === n) return root;
-  if (gridSize > 0 && n % gridSize === 0) return gridSize;
-  return Math.max(1, Math.ceil(Math.sqrt(n)));
-}
-
-function spotDifficultyLabel(cols: number): string {
-  if (cols <= 3) return 'ง่าย';
-  if (cols === 4) return 'ปานกลาง';
-  return 'ยาก';
-}
-
-/** Static before/after grid for the post-answer reveal. */
-function SpotRevealGrid({
-  title,
-  grid,
-  cols,
-  changedCellId,
-  selectedCellId,
-}: {
-  title: string;
-  grid: SpotCell[];
-  cols: number;
-  changedCellId: string;
-  selectedCellId: string | null;
-}) {
-  return (
-    <div className="min-w-0 flex-1">
-      <p className="mb-2 text-center text-sm font-bold">{title}</p>
-      <div
-        className="mx-auto grid gap-1.5"
-        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, maxWidth: `${cols * 64}px` }}
-      >
-        {grid.map((cell) => {
-          const isChanged = cell.id === changedCellId;
-          const isWrongPick = selectedCellId !== null && cell.id === selectedCellId && !isChanged;
-          return (
-            <div
-              key={cell.id}
-              className={`aspect-square rounded-lg border bg-slate-800/80 p-1.5 ${
-                isChanged
-                  ? 'animate-pulse border-amber-300 ring-4 ring-amber-400'
-                  : isWrongPick
-                    ? 'border-rose-400 ring-4 ring-rose-500/70'
-                    : 'border-slate-700'
-              }`}
-            >
-              <ShapeSvg shape={cell.shape} color={cell.color} />
-            </div>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
 
 // ===== main panel =====
 
@@ -193,16 +65,11 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
   const [runId, setRunId] = useState<string | null>(null);
   const [prompt, setPrompt] = useState<Modes4Prompt | null>(null);
   const [timeLeft, setTimeLeft] = useState(0);
-  const [memorizeLeftMs, setMemorizeLeftMs] = useState<number | null>(null);
-  // 600ms blank flash between memorize and find so the swap is unmistakable.
-  const [spotTransition, setSpotTransition] = useState(false);
   const [feedback, setFeedback] = useState<Modes4AnswerResult | null>(null);
   const [summary, setSummary] = useState<Modes4Summary | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [answerError, setAnswerError] = useState<string | null>(null);
-  const [advanceError, setAdvanceError] = useState<string | null>(null);
   const [confirmAbandon, setConfirmAbandon] = useState(false);
-  const [maxLives, setMaxLives] = useState(0);
 
   // listening
   const [spelling, setSpelling] = useState('');
@@ -214,32 +81,24 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
   const speakWordRef = useRef<string>('');
 
   const answerTimerRef = useRef<number | null>(null);
-  const memorizeTimerRef = useRef<number | null>(null);
-  const spotTransitionTimerRef = useRef<number | null>(null);
   const graceTimerRef = useRef<number | null>(null);
   const timeLeftRef = useRef(0);
   const answeringRef = useRef(false);
-  const advancingRef = useRef(false);
   const lastAnswerBodyRef = useRef<Modes4AnswerBody | null>(null);
   const stateRef = useRef({ mode, runId, prompt });
   stateRef.current = { mode, runId, prompt };
   const guildRefreshRef = useRef<(() => void) | null>(null);
   const registerGuildRefresh = useCallback((fn: () => void) => { guildRefreshRef.current = fn; }, []);
-  // Forward refs so timer callbacks can call the latest submit/advance.
+  // Forward ref so timer callbacks can call the latest submit.
   const submitAnswerRef = useRef<(partial: Omit<Modes4AnswerBody, 'index'>, timedOut?: boolean) => Promise<void>>(
     async () => {}
   );
-  const advanceSpotRef = useRef<() => Promise<void>>(async () => {});
 
   const stopTimers = useCallback(() => {
     if (answerTimerRef.current !== null) window.clearInterval(answerTimerRef.current);
-    if (memorizeTimerRef.current !== null) window.clearInterval(memorizeTimerRef.current);
     if (graceTimerRef.current !== null) window.clearTimeout(graceTimerRef.current);
-    if (spotTransitionTimerRef.current !== null) window.clearTimeout(spotTransitionTimerRef.current);
     answerTimerRef.current = null;
-    memorizeTimerRef.current = null;
     graceTimerRef.current = null;
-    spotTransitionTimerRef.current = null;
   }, []);
 
   useEffect(() => () => {
@@ -283,44 +142,18 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
     }, 1000);
   }, []);
 
-  const startMemorizeTimer = useCallback((showMs: number) => {
-    if (memorizeTimerRef.current !== null) window.clearInterval(memorizeTimerRef.current);
-    let left = Math.max(0, showMs);
-    setMemorizeLeftMs(left);
-    memorizeTimerRef.current = window.setInterval(() => {
-      left -= 50;
-      setMemorizeLeftMs(Math.max(0, left));
-      if (left <= 0) {
-        if (memorizeTimerRef.current !== null) window.clearInterval(memorizeTimerRef.current);
-        memorizeTimerRef.current = null;
-        // Blank flash first: hide the grid for 600ms with a clear label,
-        // then ask the server for the changed grid. Server memorize time
-        // has already elapsed, so advance will not hit TOO_EARLY.
-        setSpotTransition(true);
-        playClickSound();
-        spotTransitionTimerRef.current = window.setTimeout(() => {
-          spotTransitionTimerRef.current = null;
-          void advanceSpotRef.current();
-        }, 600);
-      }
-    }, 50);
-  }, []);
-
-  const showPrompt = useCallback((p: Modes4Prompt, isFirstOfRun = false) => {
+  const showPrompt = useCallback((p: Modes4Prompt) => {
     stopTimers();
     stopEnglishSpeech();
     setSpeaking(false);
     setPrompt(p);
-    setSpotTransition(false);
     setFeedback(null);
     setSubmitting(false);
     setAnswerError(null);
-    setAdvanceError(null);
     setConfirmAbandon(false);
     setSpelling('');
     answeringRef.current = false;
     lastAnswerBodyRef.current = null;
-    setMaxLives((prev) => (isFirstOfRun ? p.lives : Math.max(prev, p.lives)));
 
     if (p.listening) {
       speakWordRef.current = p.listening.speakWord ?? '';
@@ -330,16 +163,8 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
       speakWordRef.current = '';
     }
 
-    if (p.spot && p.spot.phase === 'memorize') {
-      // Per-question timer starts on the find prompt, reseeded from its
-      // own server timeLeftSec — never submit a timeout while memorizing.
-      setTimeLeft(Math.ceil(Math.max(0, p.timeLeftSec)));
-      startMemorizeTimer(p.spot.showMs);
-    } else {
-      setMemorizeLeftMs(null);
-      startAnswerTimer(p.timeLeftSec);
-    }
-  }, [startAnswerTimer, startMemorizeTimer, stopTimers]);
+    startAnswerTimer(p.timeLeftSec);
+  }, [startAnswerTimer, stopTimers]);
 
   // ----- game flow -----
 
@@ -353,31 +178,13 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
       playMatchStartSound();
       setMode(m);
       setRunId(res.runId);
-      showPrompt(res.prompt, true);
+      showPrompt(res.prompt);
     } catch (err) {
       showError(err, 'เริ่มเกมไม่สำเร็จ');
     } finally {
       setBusy(false);
     }
   };
-
-  const advanceSpot = useCallback(async () => {
-    const { runId: rid, prompt: p } = stateRef.current;
-    if (!rid || !p || advancingRef.current) return;
-    advancingRef.current = true;
-    setAdvanceError(null);
-    try {
-      const res = await advanceModes4Run(rid, p.index);
-      playClickSound();
-      showPrompt(res.prompt);
-    } catch (err) {
-      setSpotTransition(false);
-      setAdvanceError(err instanceof Error ? err.message : 'ไปขั้นค้นหาไม่สำเร็จ');
-    } finally {
-      advancingRef.current = false;
-    }
-  }, [showPrompt]);
-  advanceSpotRef.current = advanceSpot;
 
   const submitAnswer = useCallback(async (partial: Omit<Modes4AnswerBody, 'index'>, timedOut = false) => {
     const { runId: rid, prompt: p } = stateRef.current;
@@ -528,13 +335,11 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
   // ----- render helpers -----
 
   const locked = submitting || !!feedback || !!answerError;
-  const spot = prompt?.spot;
-  const cols = spot ? spotColumns(spot.grid, spot.gridSize) : 0;
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-lg font-bold text-white">🔬 ห้องทดลอง · 🎧 ฟังเสียง · 👁️ จับผิดภาพ · 🛡️ กิลด์</h3>
+        <h3 className="text-lg font-bold text-white">🔬 ห้องทดลอง · 🎧 ฟังเสียง · 🛡️ กิลด์</h3>
         <GameSoundToggle dark />
       </div>
       {notice && (
@@ -567,18 +372,9 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-sm">
             <span className="font-bold">{MODE_LABELS[mode]} ข้อ {prompt.index + 1}/{prompt.totalRounds}</span>
             <span>คะแนน {prompt.score} · ถูก {prompt.correct} · สตรีค 🔥{prompt.streak}</span>
-            {mode === 'spot' && (
-              <span className="inline-flex items-center gap-1" aria-label={`ชีวิตเหลือ ${prompt.lives}`}>
-                {Array.from({ length: Math.max(maxLives, prompt.lives) }, (_, i) => (
-                  <HeartSvg key={i} filled={i < prompt.lives} />
-                ))}
-              </span>
-            )}
-            {!(spot && spot.phase === 'memorize') && (
-              <span className={`rounded-lg px-2 py-1 font-bold ${timeLeft <= 5 ? 'bg-rose-600 text-white' : 'bg-slate-800'}`}>
-                ⏱️ {timeLeft} วิ
-              </span>
-            )}
+            <span className={`rounded-lg px-2 py-1 font-bold ${timeLeft <= 5 ? 'bg-rose-600 text-white' : 'bg-slate-800'}`}>
+              ⏱️ {timeLeft} วิ
+            </span>
           </div>
           <div className="mb-4 h-2 overflow-hidden rounded-full bg-slate-800">
             <div
@@ -695,89 +491,6 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
             </div>
           )}
 
-          {/* --- spot --- */}
-          {mode === 'spot' && spot && (
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="font-semibold">
-                  {spotTransition
-                    ? '✨ ภาพเปลี่ยนแล้ว!'
-                    : spot.phase === 'memorize'
-                      ? '👀 จำภาพนี้ให้ดี!'
-                      : '🎯 ภาพเปลี่ยนแล้ว แตะช่องที่เปลี่ยนไปจากภาพที่จำไว้'}
-                </p>
-                <span className="rounded-full bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-200">
-                  ระดับ{spotDifficultyLabel(cols)} · ตาราง {cols}×{Math.ceil(spot.grid.length / cols)}
-                </span>
-              </div>
-              {spot.phase === 'memorize' && (
-                <div className="mt-3">
-                  <div className="h-3 overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full bg-amber-400"
-                      style={{
-                        width: `${spot.showMs > 0 ? Math.min(100, ((memorizeLeftMs ?? 0) / spot.showMs) * 100) : 0}%`,
-                      }}
-                    />
-                  </div>
-                  <p className="mt-1 text-center text-base font-bold text-amber-200">
-                    ⏳ เหลือเวลาจำ {Math.ceil((memorizeLeftMs ?? 0) / 1000)} วินาที
-                  </p>
-                </div>
-              )}
-              {advanceError && (
-                <div className="mt-3 rounded-xl bg-rose-500/15 px-4 py-3 text-sm text-rose-200">
-                  <p>{advanceError}</p>
-                  <button
-                    onClick={() => void advanceSpot()}
-                    className="mt-2 rounded-lg bg-sky-600 px-4 py-2 font-semibold text-white"
-                  >
-                    ลองไปขั้นค้นหาอีกครั้ง
-                  </button>
-                </div>
-              )}
-              {spotTransition ? (
-                <div
-                  className="mx-auto mt-4 flex aspect-square w-full items-center justify-center rounded-2xl border border-amber-400/50 bg-slate-950 text-center"
-                  style={{ maxWidth: `${cols * 92}px` }}
-                  role="status"
-                >
-                  <div>
-                    <p className="text-4xl">✨</p>
-                    <p className="mt-2 px-4 font-bold text-amber-200">
-                      ภาพเปลี่ยนแล้ว แตะช่องที่เปลี่ยน
-                    </p>
-                  </div>
-                </div>
-              ) : (
-              <div
-                className="mx-auto mt-4 grid gap-2"
-                style={{
-                  gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
-                  maxWidth: `${cols * 92}px`,
-                }}
-              >
-                {spot.grid.map((cell, i) => (
-                  <button
-                    key={cell.id}
-                    type="button"
-                    aria-label={`ช่องที่ ${i + 1}`}
-                    disabled={spot.phase === 'memorize' || locked}
-                    onClick={() => { playClickSound(); void submitAnswer({ cellId: cell.id }); }}
-                    className={`aspect-square rounded-xl border p-2 transition ${
-                      spot.phase === 'find' && !locked
-                        ? 'border-slate-600 bg-slate-800 hover:border-amber-400 hover:bg-slate-700'
-                        : 'border-slate-700 bg-slate-800/70'
-                    } disabled:cursor-default`}
-                  >
-                    <ShapeSvg shape={cell.shape} color={cell.color} />
-                  </button>
-                ))}
-              </div>
-              )}
-            </div>
-          )}
-
           {/* --- answer error / retry --- */}
           {answerError && !feedback && (
             <div className="mt-4 rounded-xl bg-rose-500/15 px-4 py-3 text-sm text-rose-200" role="alert">
@@ -823,36 +536,6 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
               {feedback.explanationTh && (
                 <p className="mt-1 text-sm leading-relaxed">💡 {feedback.explanationTh}</p>
               )}
-              {mode === 'spot' && feedback.spotReveal && (
-                <div className="mt-3 rounded-xl bg-slate-900/70 p-3">
-                  <p className="mb-2 text-center text-sm font-semibold">
-                    เทียบภาพก่อน–หลัง ช่องวงสีเหลืองคือช่องที่เปลี่ยน
-                    {feedback.spotReveal.selectedCellId &&
-                      feedback.spotReveal.selectedCellId !== feedback.spotReveal.changedCellId &&
-                      ' · ช่องวงสีแดงคือช่องที่แตะ'}
-                  </p>
-                  <div className="flex items-start gap-3">
-                    <SpotRevealGrid
-                      title="🖼️ ก่อนเปลี่ยน"
-                      grid={feedback.spotReveal.beforeGrid}
-                      cols={spotColumns(feedback.spotReveal.beforeGrid, feedback.spotReveal.gridSize)}
-                      changedCellId={feedback.spotReveal.changedCellId}
-                      selectedCellId={feedback.spotReveal.selectedCellId}
-                    />
-                    <div className="pt-10 text-2xl" aria-hidden="true">➡️</div>
-                    <SpotRevealGrid
-                      title="✨ หลังเปลี่ยน"
-                      grid={feedback.spotReveal.afterGrid}
-                      cols={spotColumns(feedback.spotReveal.afterGrid, feedback.spotReveal.gridSize)}
-                      changedCellId={feedback.spotReveal.changedCellId}
-                      selectedCellId={feedback.spotReveal.selectedCellId}
-                    />
-                  </div>
-                </div>
-              )}
-              {mode === 'spot' && (
-                <p className="mt-1 text-sm">ชีวิตเหลือ {feedback.lives}</p>
-              )}
               <button
                 onClick={nextAfterFeedback}
                 className="mt-3 rounded-lg bg-sky-600 px-5 py-2.5 font-bold text-white"
@@ -886,7 +569,7 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
           )}
         </div>
       ) : (
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2">
           <div className="rounded-2xl border border-slate-700 bg-slate-900 p-5 text-slate-100">
             <div className="flex h-24 items-center justify-center text-6xl">🔬</div>
             <h4 className="mt-2 text-base font-bold">ห้องทดลองวิทยาศาสตร์</h4>
@@ -915,21 +598,6 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
               className="mt-3 rounded-lg bg-violet-600 px-5 py-2.5 font-bold text-white disabled:opacity-50"
             >
               {busy ? 'กำลังเริ่ม…' : 'เริ่มฟังเสียง'}
-            </button>
-          </div>
-          <div className="rounded-2xl border border-slate-700 bg-slate-900 p-5 text-slate-100">
-            <div className="flex h-24 items-center justify-center text-6xl">👁️</div>
-            <h4 className="mt-2 text-base font-bold">จับผิดภาพจำ</h4>
-            <p className="mt-1 text-sm text-slate-300">
-              จำตารางรูปทรงและสี 6–12 วินาที แล้วแตะช่องที่เปลี่ยนไป
-              ตอบผิดเสียชีวิต ระวังให้ดี!
-            </p>
-            <button
-              disabled={busy}
-              onClick={() => void startGame('spot')}
-              className="mt-3 rounded-lg bg-amber-600 px-5 py-2.5 font-bold text-white disabled:opacity-50"
-            >
-              {busy ? 'กำลังเริ่ม…' : 'เริ่มจับผิดภาพ'}
             </button>
           </div>
         </div>

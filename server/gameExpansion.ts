@@ -77,13 +77,11 @@ export type GameMode =
   | 'exam'
   | 'challenge'
   | 'mental'
-  | 'sequence'
   | 'vocab'
   | 'map'
   | 'sentence'
   | 'science'
   | 'listening'
-  | 'spot'
   | 'reading'
   | 'fraction'
   | 'history'
@@ -112,7 +110,7 @@ export interface ExpansionBadgeDef {
  * boss = boss defeated, bomb = cleared a wave (defused >= 5),
  * blitz = correct >= 8, tower = floorsCleared >= 10,
  * match = wavesCleared >= 2 (pairs >= 12), pvp = won a human match,
- * mental/vocab = correct >= 10, sequence = roundsCleared >= 5.
+ * mental/vocab = correct >= 10.
  * Ids first-win / wins-10 / correct-100 reuse the pre-existing economy
  * badges so they are not duplicated.
  */
@@ -124,13 +122,11 @@ export const EXPANSION_BADGES: ExpansionBadgeDef[] = [
   { id: 'first-win-tower', label: 'พิชิตหอคอยครั้งแรก', desc: 'ผ่านหอคอยอย่างน้อย 10 ชั้นในรอบเดียว', reward: 40 },
   { id: 'first-win-match', label: 'จับคู่สายฟ้าครั้งแรก', desc: 'จับคู่ผ่านอย่างน้อย 2 เวฟในรอบเดียว', reward: 30 },
   { id: 'first-win-mental', label: 'คิดเลขไวครั้งแรก', desc: 'โหมดคิดเลขไวตอบถูกอย่างน้อย 10 ข้อในรอบเดียว', reward: 30 },
-  { id: 'first-win-sequence', label: 'ความจำลำดับครั้งแรก', desc: 'โหมดความจำลำดับจำถูกอย่างน้อย 5 รอบในรอบเดียว', reward: 30 },
   { id: 'first-win-vocab', label: 'พิมพ์ศัพท์ครั้งแรก', desc: 'โหมดพิมพ์ศัพท์ตอบถูกอย่างน้อย 10 คำในรอบเดียว', reward: 30 },
   { id: 'first-win-map', label: 'นักสำรวจแผนที่ไทย', desc: 'โหมดแผนที่ประเทศไทยตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'first-win-sentence', label: 'นักเรียงประโยค', desc: 'โหมดเรียงประโยคตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'science_lab', label: 'นักวิทยาศาสตร์น้อย', desc: 'โหมดห้องทดลองวิทย์ตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'listening_ear', label: 'หูทองคำ', desc: 'โหมดฟังศัพท์ตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
-  { id: 'spot_master', label: 'ตาดีจับจุดเปลี่ยน', desc: 'โหมดจับจุดเปลี่ยนตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'reading_master', label: 'นักอ่านจับใจความ', desc: 'โหมดอ่านจับใจความตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'fraction_master', label: 'เซียนเศษส่วนภาพ', desc: 'โหมดเศษส่วนภาพตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'history_master', label: 'นักเรียงประวัติศาสตร์', desc: 'โหมดเรียงเหตุการณ์ตอบถูกอย่างน้อย 6 ชุดในรอบเดียว', reward: 30 },
@@ -346,8 +342,6 @@ export interface GameEventInput {
   eligible?: boolean;
   perfect?: boolean;
   floorsCleared?: number;
-  /** Sequence rounds cleared (stored in the floors column). */
-  roundsCleared?: number;
   mismatches?: number;
   pairsMatched?: number;
   wavesCleared?: number;
@@ -365,7 +359,6 @@ export function isModeWin(
   s: {
     correct?: number;
     floorsCleared?: number;
-    roundsCleared?: number;
     pairsMatched?: number;
     wavesCleared?: number;
   }
@@ -375,10 +368,9 @@ export function isModeWin(
   if (mode === 'tower') return (s.floorsCleared ?? 0) >= 10;
   if (mode === 'match') return (s.wavesCleared ?? 0) >= 2 || (s.pairsMatched ?? 0) >= 12;
   if (mode === 'mental' || mode === 'vocab') return (s.correct ?? 0) >= 10;
-  if (mode === 'map' || mode === 'sentence' || mode === 'science' || mode === 'listening' || mode === 'spot' || mode === 'reading' || mode === 'fraction') return (s.correct ?? 0) >= 7;
+  if (mode === 'map' || mode === 'sentence' || mode === 'science' || mode === 'listening' || mode === 'reading' || mode === 'fraction') return (s.correct ?? 0) >= 7;
   if (mode === 'history') return (s.correct ?? 0) >= 6;
   if (mode === 'quest') return (s.correct ?? 0) >= 4;
-  if (mode === 'sequence') return (s.roundsCleared ?? s.floorsCleared ?? 0) >= 5;
   return false;
 }
 
@@ -387,8 +379,7 @@ export function isModeWin(
  * raw scales compete on one board: PvP/AI/challenge/match use their
  * server points; bomb/boss/blitz 100 per correct (+200 boss victory);
  * tower 100 per floor; pretest 50 per correct; exam accuracy x 1000;
- * mental/vocab/sequence use their server score (100 per correct plus
- * streak bonus; sequence 10 per recalled item).
+ * mental/vocab use their server score (100 per correct plus streak bonus).
  */
 export function computeEventPoints(input: GameEventInput): number {
   if (input.eligible === false) return 0;
@@ -397,9 +388,9 @@ export function computeEventPoints(input: GameEventInput): number {
     points = input.scorePoints;
   } else if (
     input.mode === 'pvp' || input.mode === 'ai' || input.mode === 'challenge' || input.mode === 'match' ||
-    input.mode === 'mental' || input.mode === 'vocab' || input.mode === 'sequence' ||
+    input.mode === 'mental' || input.mode === 'vocab' ||
     input.mode === 'map' || input.mode === 'sentence' ||
-    input.mode === 'science' || input.mode === 'listening' || input.mode === 'spot' ||
+    input.mode === 'science' || input.mode === 'listening' ||
     input.mode === 'reading' || input.mode === 'fraction' || input.mode === 'history' || input.mode === 'quest'
   ) {
     points = input.score ?? (input.correct ?? 0) * 100;
@@ -498,7 +489,6 @@ export function recordGameEvent(
     isModeWin(input.mode, {
       correct,
       floorsCleared: input.floorsCleared,
-      roundsCleared: input.roundsCleared,
       pairsMatched: input.pairsMatched,
       wavesCleared: input.wavesCleared,
     });
@@ -521,7 +511,7 @@ export function recordGameEvent(
       win ? 1 : 0,
       input.eligible === false ? 0 : 1,
       input.perfect ? 1 : 0,
-      Math.max(0, Math.floor(input.floorsCleared ?? input.roundsCleared ?? 0)),
+      Math.max(0, Math.floor(input.floorsCleared ?? 0)),
       Math.max(0, Math.floor(input.mismatches ?? 0)),
       Math.max(0, Math.floor(input.pairsMatched ?? 0)),
       Math.max(0, Math.floor(input.wavesCleared ?? 0)),
@@ -803,12 +793,11 @@ function earnedBadgeIds(stats: BadgeStats): Set<string> {
   const earned = new Set<string>();
   if (stats.pvpWins >= 1) earned.add('first-win');
   if (stats.pvpWins >= 10) earned.add('wins-10');
-  for (const mode of ['bomb', 'boss', 'blitz', 'tower', 'match', 'mental', 'sequence', 'vocab', 'map', 'sentence']) {
+  for (const mode of ['bomb', 'boss', 'blitz', 'tower', 'match', 'mental', 'vocab', 'map', 'sentence']) {
     if ((stats.winsByMode[mode] ?? 0) >= 1) earned.add(`first-win-${mode}`);
   }
   if ((stats.winsByMode['science'] ?? 0) >= 1) earned.add('science_lab');
   if ((stats.winsByMode['listening'] ?? 0) >= 1) earned.add('listening_ear');
-  if ((stats.winsByMode['spot'] ?? 0) >= 1) earned.add('spot_master');
   if ((stats.winsByMode['reading'] ?? 0) >= 1) earned.add('reading_master');
   if ((stats.winsByMode['fraction'] ?? 0) >= 1) earned.add('fraction_master');
   if ((stats.winsByMode['history'] ?? 0) >= 1) earned.add('history_master');

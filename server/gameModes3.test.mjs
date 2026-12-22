@@ -18,7 +18,6 @@ import {
   computeModes3Reward,
   applyModes3Diminishing,
   petStageForLevel,
-  decayedHappiness,
   seasonKeyFor,
   addMonthsKey,
   seasonLabelTh,
@@ -243,8 +242,6 @@ eq('stage lv5', petStageForLevel(5).stage, 3);
 eq('stage lv7', petStageForLevel(7).stage, 4);
 eq('stage lv10', petStageForLevel(10).stage, 5);
 eq('stage lv99', petStageForLevel(99).stage, 5);
-eq('decay 4h = -2', decayedHappiness(70, 0, 4 * 3600e3), 68);
-eq('decay floor 0', decayedHappiness(5, 0, 100 * 3600e3), 0);
 eq('season key Dec', seasonKeyFor(MON), '2026-12');
 eq('addMonths prev', addMonthsKey('2026-12', -1), '2026-11');
 eq('addMonths year wrap', addMonthsKey('2026-01', -1), '2025-12');
@@ -262,7 +259,7 @@ console.log('== me / rules ==');
   eq('map pool 231', me.data.rules.map.poolSize, 231);
   eq('province count 77', me.data.rules.map.provinceCount, 77);
   check('sentence pool >=120', me.data.rules.sentence.poolSize >= 120);
-  eq('pet default happiness 70', me.data.pet.happiness, 70);
+  check('pet cosmetic only (no happiness/feed fields)', !('happiness' in me.data.pet) && !('feedLeftToday' in me.data.pet));
   eq('pet stage 1 at lv1', me.data.pet.stage, 1);
   eq('season current Dec', me.data.season.seasonKey, '2026-12');
 }
@@ -380,21 +377,12 @@ console.log('== missions + badges hooks ==');
   check('first-win-sentence badge earned', senBadges.badges.find((b) => b.id === 'first-win-sentence')?.earned === true);
 }
 
-console.log('== pet care ==');
+console.log('== pet cosmetic (no feed/play grind) ==');
 {
-  const me = await call(env, 'GET', '/game/modes3/me', 'pet1');
-  eq('pet feed left 3', me.data.pet.feedLeftToday, 3);
   const feed = await call(env, 'POST', '/game/pet/feed', 'pet1', {});
-  eq('feed 200', feed.status, 200);
-  eq('feed happiness +20', feed.data.pet.happiness, 90);
-  eq('feed xp 5', feed.data.xpGranted, 5);
-  await call(env, 'POST', '/game/pet/feed', 'pet1', {});
-  await call(env, 'POST', '/game/pet/feed', 'pet1', {});
-  const feed4 = await call(env, 'POST', '/game/pet/feed', 'pet1', {});
-  eq('4th feed quota 409', feed4.status, 409);
-  for (let i = 0; i < 5; i++) await call(env, 'POST', '/game/pet/play', 'pet1', {});
-  const play6 = await call(env, 'POST', '/game/pet/play', 'pet1', {});
-  eq('6th play quota 409', play6.status, 409);
+  eq('feed route removed 410', feed.status, 410);
+  const play = await call(env, 'POST', '/game/pet/play', 'pet1', {});
+  eq('play route removed 410', play.status, 410);
   const rename = await call(env, 'POST', '/game/pet/rename', 'pet1', { name: 'เจ้าอ้วน' });
   eq('rename ok', rename.data.pet.name, 'เจ้าอ้วน');
   // equip unowned accessory rejected
@@ -410,10 +398,6 @@ console.log('== pet care ==');
   eq('equip owned ok', equip.data.pet.equippedAccessory, 'scholar_cap');
   const unequip = await call(env, 'POST', '/game/pet/equip', 'pet1', { accessoryId: null });
   eq('unequip ok', unequip.data.pet.equippedAccessory, null);
-  // decay: advance 10 hours, happiness drops 5 (was capped 100)
-  env.advance(10 * 3600e3);
-  const me2 = await call(env, 'GET', '/game/modes3/me', 'pet1');
-  eq('happiness decayed -5 after 10h', me2.data.pet.happiness, 95);
   // evolution by level: give XP to reach level 5 (600 xp)
   grantEconomyReward(env.db, {
     uid: 'pet1', coins: 0, xp: 600, source: 'test', idempotencyKey: 'test-xp-pet1',
@@ -422,10 +406,6 @@ console.log('== pet care ==');
   const dto = petDto(env.db, 'pet1', env.now());
   check('level >=5', dto.level >= 5, `level=${dto.level}`);
   eq('stage 3 at level 5+', dto.stage, 3);
-  // next day care counters reset
-  env.setClock(Date.UTC(2026, 11, 22, 5, 0, 0));
-  const me3 = await call(env, 'GET', '/game/modes3/me', 'pet1');
-  eq('feed reset next day', me3.data.pet.feedLeftToday, 3);
 }
 
 console.log('== season ==');

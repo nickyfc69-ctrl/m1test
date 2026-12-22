@@ -3,14 +3,14 @@ import { getCachedIdToken } from './idTokenCache';
 
 /**
  * Game modes 4 client: ห้องทดลองวิทยาศาสตร์ (science) / ฟังเสียงคำศัพท์
- * (listening) / จับผิดภาพจำ (spot) / กิลด์ (guild).
+ * (listening) / กิลด์ (guild).
  * Server-authoritative: this client only sends intents and renders
  * server responses; it never computes answers, scores or rewards.
- * Timers are seeded from the server-provided timeLeftSec / showMs and
+ * Timers are seeded from the server-provided timeLeftSec and
  * counted down locally — the device clock never decides a deadline.
  */
 
-export type Modes4Mode = 'science' | 'listening' | 'spot';
+export type Modes4Mode = 'science' | 'listening';
 
 export interface SciencePromptData {
   titleTh: string;
@@ -32,19 +32,6 @@ export interface ListeningPromptData {
   speakWord: string;
 }
 
-export interface SpotCell {
-  id: string;
-  shape: string;
-  color: string;
-}
-
-export interface SpotPromptData {
-  grid: SpotCell[];
-  gridSize: number;
-  showMs: number;
-  phase: 'memorize' | 'find';
-}
-
 export interface Modes4Prompt {
   index: number;
   totalRounds: number;
@@ -57,7 +44,6 @@ export interface Modes4Prompt {
   timeLeftSec: number;
   science?: SciencePromptData;
   listening?: ListeningPromptData;
-  spot?: SpotPromptData;
 }
 
 export interface Modes4Summary {
@@ -70,15 +56,6 @@ export interface Modes4Summary {
   rewardNoteTh: string;
   // server may attach extra fields (maxStreak, wallet, flagged, ...)
   [key: string]: unknown;
-}
-
-/** Spot only, returned after answering: show before vs after grids. */
-export interface SpotRevealData {
-  gridSize: number;
-  beforeGrid: SpotCell[];
-  afterGrid: SpotCell[];
-  changedCellId: string;
-  selectedCellId: string | null;
 }
 
 export interface Modes4AnswerResult {
@@ -94,7 +71,6 @@ export interface Modes4AnswerResult {
   correctAnswerTh: string;
   explanationTh: string;
   finished: boolean;
-  spotReveal?: SpotRevealData;
   nextPrompt?: Modes4Prompt;
   summary?: Modes4Summary;
 }
@@ -103,7 +79,6 @@ export interface Modes4AnswerBody {
   index: number;
   choiceIndex?: number;
   text?: string;
-  cellId?: string;
 }
 
 export interface GuildInfo {
@@ -204,10 +179,6 @@ export const startModes4Run = (mode: Modes4Mode) =>
   modes4Api<{ runId: string; mode: Modes4Mode; prompt: Modes4Prompt }>(
     '/api/game/modes4/runs', { method: 'POST', body: { mode } }
   );
-
-/** Spot only: memorize phase -> find phase. */
-export const advanceModes4Run = (runId: string, index: number) =>
-  modes4Api<{ prompt: Modes4Prompt }>(runPath(runId, 'advance'), { method: 'POST', body: { index } });
 
 /** Listening only: spend one replay, returns the word to speak again. */
 export const replayListening = (runId: string, index: number) =>

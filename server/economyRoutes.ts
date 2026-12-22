@@ -60,9 +60,9 @@ export const EXAM_XP_DAILY_CAP = 300;
 export const BOMB_COIN_DAILY_CAP = 180;
 export const CHEST_MAX_OPENS_PER_DAY = 3;
 export const CHEST_COST = 80;
-/** Mirrors TREAT_COST in src/lib/gameArenaEngine.ts feedOrPlayWithPet. */
+/** Cosmetic pet treat: costs coins, grants NO XP/coins (pet is cosmetic only). */
 export const PET_TREAT_COST = 25;
-export const PET_TREAT_XP = 15;
+export const PET_TREAT_XP = 0;
 export const PET_TREAT_MAX_PER_DAY = 3;
 export const LEGACY_COIN_CAP = 500;
 export const LEGACY_XP_CAP = 1000;
@@ -157,7 +157,7 @@ export const DAILY_MISSIONS: Array<{
   { id: 'play1', label: 'เล่นแมตช์หรือโหมดใดก็ได้ 1 รอบ', metric: 'matches', target: 1, reward: 30 },
   { id: 'correct10', label: 'ตอบถูก 10 ข้อวันนี้', metric: 'correct', target: 10, reward: 50 },
   { id: 'play3', label: 'เล่นแมตช์หรือโหมดใดก็ได้ 3 รอบ', metric: 'matches', target: 3, reward: 60 },
-  { id: 'solo1', label: 'เล่นโหมดเดี่ยว (กู้ระเบิด/บอส/สายฟ้า/หอคอย/จับคู่/คิดเลขไว/ความจำลำดับ/พิมพ์ศัพท์/แผนที่ไทย/เรียงประโยค/ห้องทดลองวิทย์/ฟังศัพท์/จับจุดเปลี่ยน) 1 รอบ', metric: 'soloRuns', target: 1, reward: 30 },
+  { id: 'solo1', label: 'เล่นโหมดเดี่ยว (กู้ระเบิด/บอส/สายฟ้า/หอคอย/จับคู่/คิดเลขไว/พิมพ์ศัพท์/แผนที่ไทย/เรียงประโยค/ห้องทดลองวิทย์/ฟังศัพท์) 1 รอบ', metric: 'soloRuns', target: 1, reward: 30 },
   { id: 'pretest1', label: 'ผ่าน Daily Pretest วันนี้', metric: 'pretestPass', target: 1, reward: 40 },
   { id: 'exam1', label: 'ส่งข้อสอบ 1 ชุดวันนี้', metric: 'examSubmits', target: 1, reward: 40 },
   { id: 'modes3', label: 'เล่นครบ 3 โหมดต่างกันวันนี้', metric: 'distinctModes', target: 3, reward: 60 },
@@ -907,7 +907,7 @@ export interface MissionProgress {
  * finished PvP/AI matches (>= 5 server answers, did not leave), finished
  * single-player arena runs (boss/blitz/tower/match, >= 4 answered/attempts,
  * flagged < 3), bomb runs (>= 5 attempted, flagged < 3) and modes2 runs
- * (mental/sequence/vocab, >= 4 answered or sequence >= 2 rounds cleared,
+ * (mental/vocab, >= 4 answered,
  * flagged < 3), finished friend
  * challenges, today's Daily Pretest pass and completed exam submits
  * (>= 5 questions). `matches` is the total of all of those activities;
@@ -1007,10 +1007,10 @@ export function missionProgress(
     );
   }
 
-  // Modes2 solo runs (mental/sequence/vocab, server/gameModes2.ts). Queried
+  // Modes2 solo runs (mental/vocab, server/gameModes2.ts). Queried
   // by table name with a tableExists guard: economyRoutes must not import
   // gameModes2 (it imports economyRoutes). A finished run counts when it
-  // answered >= 4 (sequence: or cleared >= 2 rounds) and flagged < 3.
+  // answered >= 4 and flagged < 3.
   if (tableExists(db, 'game_modes2_runs')) {
     try {
       const rows = db
@@ -1019,7 +1019,7 @@ export function missionProgress(
            FROM game_modes2_runs
            WHERE uid = ? AND status = 'finished' AND flagged < 3
              AND finished_at >= ? AND finished_at < ?
-             AND (answered >= 4 OR (mode = 'sequence' AND rounds_cleared >= 2))
+             AND answered >= 4 AND mode IN ('mental', 'vocab')
            GROUP BY mode`
         )
         .all(uid, startMs, endMs) as unknown as Array<{
@@ -1066,7 +1066,7 @@ export function missionProgress(
     } catch { /* optional table shape differs: contributes zero */ }
   }
 
-  // Modes4 solo runs (science/listening/spot, server/gameModes4.ts):
+  // Modes4 solo runs (science/listening, server/gameModes4.ts):
   // finished, answered >= 4, flagged < 3.
   if (tableExists(db, 'game_modes4_runs')) {
     try {
@@ -1076,6 +1076,7 @@ export function missionProgress(
            FROM game_modes4_runs
            WHERE uid = ? AND status = 'finished' AND flagged < 3
              AND finished_at >= ? AND finished_at < ? AND answered >= 4
+             AND mode IN ('science', 'listening')
            GROUP BY mode`
         )
         .all(uid, startMs, endMs) as unknown as Array<{
@@ -1530,8 +1531,9 @@ function chestDto(db: DatabaseSync, uid: string, dateKey: string) {
   return {
     opensToday,
     maxOpens: CHEST_MAX_OPENS_PER_DAY,
-    freeAvailable: opensToday === 0,
-    nextCost: opensToday >= CHEST_MAX_OPENS_PER_DAY ? 0 : opensToday === 0 ? 0 : CHEST_COST,
+    // No free chest: every open costs CHEST_COST (max CHEST_MAX_OPENS_PER_DAY/day).
+    freeAvailable: false,
+    nextCost: opensToday >= CHEST_MAX_OPENS_PER_DAY ? 0 : CHEST_COST,
   };
 }
 
@@ -1978,7 +1980,7 @@ export function registerEconomyRoutes(router: Router, deps: EconomyDeps): void {
         }
         const daily = getDailyRow(db, principal.id, dateKey);
         if (daily.chest_opens >= CHEST_MAX_OPENS_PER_DAY) return { kind: 'quota' };
-        const cost = daily.chest_opens === 0 ? 0 : CHEST_COST;
+        const cost = CHEST_COST; // no free first open
         if (wallet.coins < cost) return { kind: 'insufficient' };
 
         const rolled = rollChestReward(db, principal.id);

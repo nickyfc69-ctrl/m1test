@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Calculator,
@@ -7,11 +7,8 @@ import {
   Coins,
   Copy,
   Crown,
-  Eraser,
   Flame,
-  Heart,
   Keyboard,
-  ListOrdered,
   Loader2,
   LogOut,
   Play,
@@ -21,7 +18,6 @@ import {
   Sparkles,
   Timer,
   Trophy,
-  Undo2,
   UserPlus,
   Users,
   X,
@@ -33,7 +29,6 @@ import {
   Modes2Mode,
   Modes2Prompt,
   Modes2Summary,
-  SequenceItem,
   WeekendInfo,
   abandonModes2Run,
   answerModes2,
@@ -48,13 +43,11 @@ import {
   updateWeekendAdmin,
 } from '../../lib/gameModes2Client';
 import {
-  playCardFlip,
   playClickSound,
   playCoinCollect,
   playCorrectChime,
   playLoseSound,
   playMatchStartSound,
-  playRoundChangeSound,
   playStreakSound,
   playTickUrgent,
   playTimeoutSound,
@@ -63,7 +56,7 @@ import {
 } from '../../lib/gameSoundFx';
 
 /**
- * โหมดเกมใหม่: คิดเลขไว / ความจำลำดับ / พิมพ์ศัพท์ / ลีกห้องเรียน
+ * โหมดเกมใหม่: คิดเลขไว / พิมพ์ศัพท์ / ลีกห้องเรียน
  * + แบนเนอร์อีเวนต์เหรียญคูณ 2 สุดสัปดาห์ และการตั้งค่าฝั่งแอดมิน
  * ทุกคะแนน คำตอบที่ถูก และรางวัลตัดสินโดยเซิร์ฟเวอร์เท่านั้น
  */
@@ -94,19 +87,6 @@ const MODE_META: Record<Modes2Mode, ModeMeta> = {
     accentSoft: 'bg-amber-50 border-amber-200',
     accentText: 'text-amber-700',
   },
-  sequence: {
-    key: 'sequence',
-    label: 'ความจำลำดับ',
-    tagline: 'จำลำดับสี ตัวเลข หรือคำที่โชว์ แล้วแตะเรียงกลับให้ถูกเป๊ะ',
-    rules: [
-      'ดูลำดับที่โชว์ให้ดีก่อนหมดเวลาจำ จากนั้นลำดับจะหายไป',
-      'แตะตัวเลือกเพื่อเรียงคำตอบตามลำดับเดิม กดย้อนกลับหรือล้างได้',
-      'เรียงผิดจะเสียหัวใจ หัวใจหมดคือจบเกม รอบถัดไปลำดับจะยาวขึ้น',
-    ],
-    accentBtn: 'bg-violet-600 hover:bg-violet-700',
-    accentSoft: 'bg-violet-50 border-violet-200',
-    accentText: 'text-violet-700',
-  },
   vocab: {
     key: 'vocab',
     label: 'พิมพ์ศัพท์',
@@ -136,58 +116,6 @@ function formatCountdown(totalSec: number): string {
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   return m > 0 ? `${m}:${String(s).padStart(2, '0')}` : `${s} วิ`;
-}
-
-const CHIP_COLORS: Record<string, { background: string; color: string }> = {
-  red: { background: '#dc2626', color: '#ffffff' },
-  แดง: { background: '#dc2626', color: '#ffffff' },
-  orange: { background: '#ea580c', color: '#ffffff' },
-  ส้ม: { background: '#ea580c', color: '#ffffff' },
-  yellow: { background: '#facc15', color: '#713f12' },
-  เหลือง: { background: '#facc15', color: '#713f12' },
-  green: { background: '#16a34a', color: '#ffffff' },
-  เขียว: { background: '#16a34a', color: '#ffffff' },
-  blue: { background: '#2563eb', color: '#ffffff' },
-  น้ำเงิน: { background: '#2563eb', color: '#ffffff' },
-  ฟ้า: { background: '#0284c7', color: '#ffffff' },
-  purple: { background: '#7c3aed', color: '#ffffff' },
-  violet: { background: '#7c3aed', color: '#ffffff' },
-  ม่วง: { background: '#7c3aed', color: '#ffffff' },
-  pink: { background: '#db2777', color: '#ffffff' },
-  ชมพู: { background: '#db2777', color: '#ffffff' },
-  brown: { background: '#92400e', color: '#ffffff' },
-  น้ำตาล: { background: '#92400e', color: '#ffffff' },
-  black: { background: '#111827', color: '#ffffff' },
-  ดำ: { background: '#111827', color: '#ffffff' },
-  white: { background: '#ffffff', color: '#111827' },
-  ขาว: { background: '#ffffff', color: '#111827' },
-  gray: { background: '#6b7280', color: '#ffffff' },
-  grey: { background: '#6b7280', color: '#ffffff' },
-  เทา: { background: '#6b7280', color: '#ffffff' },
-  teal: { background: '#0d9488', color: '#ffffff' },
-  cyan: { background: '#0891b2', color: '#ffffff' },
-  lime: { background: '#65a30d', color: '#ffffff' },
-  indigo: { background: '#4f46e5', color: '#ffffff' },
-};
-
-function chipStyle(color: string): React.CSSProperties {
-  const key = color.trim().toLowerCase();
-  const known = CHIP_COLORS[key] ?? CHIP_COLORS[color.trim()];
-  if (known) return { backgroundColor: known.background, color: known.color };
-  if (/^#[0-9a-f]{3,8}$/i.test(key) || /^rgb/.test(key)) {
-    const light = ['#fff', '#ffffff', '#facc15', '#fef08a'].includes(key);
-    return { backgroundColor: color, color: light ? '#111827' : '#ffffff' };
-  }
-  return { backgroundColor: '#f1f5f9', color: '#0f172a' };
-}
-
-function shuffled<T>(items: T[]): T[] {
-  const arr = [...items];
-  for (let i = arr.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
 }
 
 function ErrorBox({ message }: { message: string }) {
@@ -366,8 +294,6 @@ interface RunStats {
   streak: number;
   correct: number;
   answered: number;
-  lives: number | null;
-  round: number | null;
   maxStreak: number;
 }
 
@@ -376,8 +302,6 @@ const EMPTY_STATS: RunStats = {
   streak: 0,
   correct: 0,
   answered: 0,
-  lives: null,
-  round: null,
   maxStreak: 0,
 };
 
@@ -385,11 +309,6 @@ interface Feedback {
   kind: 'correct' | 'wrong' | 'timeout' | 'info';
   text: string;
   correctAnswer: string | null;
-}
-
-interface SeqChoice {
-  id: number;
-  item: SequenceItem;
 }
 
 interface ModeGameProps {
@@ -412,13 +331,6 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
   const [summary, setSummary] = useState<Modes2Summary | null>(null);
   const [timeLeftSec, setTimeLeftSec] = useState<number | null>(null);
 
-  // sequence-only state
-  const [seqPhase, setSeqPhase] = useState<'show' | 'recall'>('show');
-  const [showProgress, setShowProgress] = useState(1);
-  const [choices, setChoices] = useState<SeqChoice[]>([]);
-  const [pickedIds, setPickedIds] = useState<number[]>([]);
-  const [recallLeftSec, setRecallLeftSec] = useState<number | null>(null);
-
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
   const runIdRef = useRef(runId);
@@ -433,9 +345,6 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
   const lastTickSecRef = useRef<number | null>(null);
   const finishingRef = useRef(false);
   const feedbackTimerRef = useRef<number | null>(null);
-  const showDeadlineRef = useRef<number | null>(null);
-  const recallDeadlineRef = useRef<number | null>(null);
-  const recallAutoSubmittedRef = useRef<string>('');
   const summarySoundRef = useRef<string>('');
   const inputRef = useRef<HTMLInputElement | null>(null);
 
@@ -459,40 +368,19 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
     setTimeLeftSec(clamped);
   }, []);
 
-  const applyPrompt = useCallback(
-    (next: Modes2Prompt, opts?: { fromAnswer?: boolean }) => {
-      setPrompt(next);
-      setInput('');
-      setFeedback(null);
-      if (next.kind === 'sequence') {
-        setStats((prev) => ({
-          ...prev,
-          score: next.score,
-          lives: next.lives ?? prev.lives,
-          round: next.round,
-        }));
-        setSeqPhase('show');
-        setChoices([]);
-        setPickedIds([]);
-        setRecallLeftSec(null);
-        recallDeadlineRef.current = null;
-        recallAutoSubmittedRef.current = '';
-        showDeadlineRef.current = Date.now() + next.showMs;
-        setShowProgress(1);
-        if (opts?.fromAnswer) playRoundChangeSound();
-      } else {
-        setStats((prev) => ({
-          ...prev,
-          score: next.score,
-          streak: next.streak,
-          correct: next.correct,
-          answered: next.answered,
-          maxStreak: Math.max(prev.maxStreak, next.streak),
-        }));
-      }
-    },
-    []
-  );
+  const applyPrompt = useCallback((next: Modes2Prompt) => {
+    setPrompt(next);
+    setInput('');
+    setFeedback(null);
+    setStats((prev) => ({
+      ...prev,
+      score: next.score,
+      streak: next.streak,
+      correct: next.correct,
+      answered: next.answered,
+      maxStreak: Math.max(prev.maxStreak, next.streak),
+    }));
+  }, []);
 
   const showSummary = useCallback(
     (nextSummary: Modes2Summary | null) => {
@@ -507,7 +395,6 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
         answered: statsRef.current.answered,
         score: statsRef.current.score,
         maxStreak: statsRef.current.maxStreak,
-        roundsCleared: Math.max(0, (statsRef.current.round ?? 1) - 1),
         coinsGranted: 0,
         xpGranted: 0,
         eligible: true,
@@ -564,51 +451,9 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
     return () => window.clearInterval(timer);
   }, [phase, finishRun]);
 
-  // sequence: โชว์ลำดับ -> ซ่อน -> ทาย
-  useEffect(() => {
-    if (phase !== 'playing' || prompt?.kind !== 'sequence' || seqPhase !== 'show') {
-      return undefined;
-    }
-    const totalMs = prompt.showMs;
-    const timer = window.setInterval(() => {
-      const deadline = showDeadlineRef.current;
-      if (deadline === null) return;
-      const remainingMs = deadline - Date.now();
-      setShowProgress(Math.max(0, Math.min(1, remainingMs / totalMs)));
-      if (remainingMs <= 0) {
-        window.clearInterval(timer);
-        const items = prompt.sequence.map((item, id) => ({ id, item }));
-        let mixed = shuffled(items);
-        // กันสุ่มได้ลำดับเดิมเป๊ะ (ถ้าค่าต่างกัน) ให้ต้องคิดจริง
-        for (
-          let attempt = 0;
-          attempt < 6 &&
-          mixed.length > 1 &&
-          mixed.every((choice, i) => choice.item.value === prompt.sequence[i].value) &&
-          new Set(prompt.sequence.map((item) => item.value)).size > 1;
-          attempt += 1
-        ) {
-          mixed = shuffled(items);
-        }
-        setChoices(mixed);
-        setPickedIds([]);
-        setSeqPhase('recall');
-        playCardFlip();
-        if (prompt.recallSec !== null && prompt.recallSec > 0) {
-          recallDeadlineRef.current = Date.now() + prompt.recallSec * 1000;
-          setRecallLeftSec(prompt.recallSec);
-        } else {
-          recallDeadlineRef.current = null;
-          setRecallLeftSec(null);
-        }
-      }
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [phase, prompt, seqPhase]);
-
   const submitAnswer = useCallback(
     async (
-      body: { index: number; answer: string | number } | { round: number; sequence: string[] }
+      body: { index: number; answer: string | number }
     ) => {
       const currentRunId = runIdRef.current;
       if (!currentRunId || busyRef.current || feedbackRef.current || finishingRef.current) return;
@@ -621,8 +466,6 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
           streak: result.streak,
           correct: result.correctCount,
           answered: result.answered,
-          lives: result.lives ?? prev.lives,
-          round: result.round ?? prev.round,
           maxStreak: Math.max(prev.maxStreak, result.streak),
         }));
         if (result.timeLeftSec !== null && !result.finished) {
@@ -652,10 +495,7 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
           playWrongBuzz();
           nextFeedback = {
             kind: 'wrong',
-            text:
-              mode === 'sequence'
-                ? 'เรียงลำดับยังไม่ถูก ลองจำให้แม่นขึ้นในรอบต่อไป'
-                : 'ยังไม่ถูก ลองข้อต่อไปเลย',
+            text: 'ยังไม่ถูก ลองข้อต่อไปเลย',
             correctAnswer: result.correctAnswer,
           };
         } else {
@@ -686,7 +526,7 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
               void finishRun();
             }
           } else {
-            applyPrompt(result.nextPrompt, { fromAnswer: true });
+            applyPrompt(result.nextPrompt);
           }
         }, delayMs);
       } catch (err) {
@@ -708,42 +548,9 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
     [applyPrompt, clearFeedbackTimer, finishRun, mode, setCountdown, showSummary]
   );
 
-  // sequence: หมดเวลาทาย -> ส่งคำตอบที่เรียงไว้ให้เซิร์ฟเวอร์ตัดสิน
-  useEffect(() => {
-    if (phase !== 'playing' || prompt?.kind !== 'sequence' || seqPhase !== 'recall') {
-      return undefined;
-    }
-    const timer = window.setInterval(() => {
-      const deadline = recallDeadlineRef.current;
-      if (deadline === null) return;
-      const remaining = Math.max(0, (deadline - Date.now()) / 1000);
-      setRecallLeftSec(remaining);
-      const ceil = Math.ceil(remaining);
-      if (remaining > 0 && ceil <= 5 && lastTickSecRef.current !== ceil) {
-        lastTickSecRef.current = ceil;
-        playTickUrgent();
-      }
-      if (remaining <= 0) {
-        const key = `${runIdRef.current ?? ''}:${prompt.round}:${prompt.sequence
-          .map((item) => item.value)
-          .join(',')}`;
-        if (recallAutoSubmittedRef.current === key) return;
-        if (busyRef.current || feedbackRef.current) return;
-        recallAutoSubmittedRef.current = key;
-        recallDeadlineRef.current = null;
-        const byId = new Map(choices.map((choice) => [choice.id, choice.item.value]));
-        const sequence = pickedIds
-          .map((id) => byId.get(id))
-          .filter((value): value is string => typeof value === 'string');
-        void submitAnswer({ round: prompt.round, sequence });
-      }
-    }, 200);
-    return () => window.clearInterval(timer);
-  }, [phase, prompt, seqPhase, choices, pickedIds, submitAnswer]);
-
   // โฟกัสช่องพิมพ์เมื่อโจทย์ใหม่มา
   useEffect(() => {
-    if (phase === 'playing' && prompt && prompt.kind !== 'sequence' && !feedback) {
+    if (phase === 'playing' && prompt && !feedback) {
       inputRef.current?.focus();
     }
   }, [phase, prompt, feedback]);
@@ -754,7 +561,7 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
     const key = `${summary.runId}:${summary.score}:${summary.coinsGranted}`;
     if (summarySoundRef.current === key) return undefined;
     summarySoundRef.current = key;
-    const won = summary.correct > 0 || summary.roundsCleared > 0;
+    const won = summary.correct > 0;
     if (won) playVictoryFanfare();
     else playLoseSound();
     let coinTimer: number | null = null;
@@ -814,7 +621,6 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
     const currentRunId = runIdRef.current;
     clearFeedbackTimer();
     deadlineRef.current = null;
-    recallDeadlineRef.current = null;
     setTimeLeftSec(null);
     setFeedback(null);
     setPrompt(null);
@@ -834,7 +640,7 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
 
   const submitTextAnswer = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!prompt || prompt.kind === 'sequence' || busy || feedback) return;
+    if (!prompt || busy || feedback) return;
     const value = input.trim();
     if (!value) {
       setError(mode === 'mental' ? 'พิมพ์คำตอบก่อนนะ' : 'พิมพ์คำศัพท์ก่อนนะ');
@@ -850,21 +656,6 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
     } else {
       void submitAnswer({ index: prompt.index, answer: value });
     }
-  };
-
-  const pickedItems = useMemo(() => {
-    const byId = new Map(choices.map((choice) => [choice.id, choice.item]));
-    return pickedIds
-      .map((id) => byId.get(id))
-      .filter((item): item is SequenceItem => Boolean(item));
-  }, [choices, pickedIds]);
-
-  const submitSequence = () => {
-    if (!prompt || prompt.kind !== 'sequence' || busy || feedback) return;
-    void submitAnswer({
-      round: prompt.round,
-      sequence: pickedItems.map((item) => item.value),
-    });
   };
 
   /* ---------- intro ---------- */
@@ -928,14 +719,10 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
               </div>
             </div>
             <div className="rounded-xl bg-slate-50 p-3">
-              <div className="text-xs text-slate-500">
-                {mode === 'sequence' ? 'รอบที่ผ่าน' : 'ตอบถูก'}
-              </div>
+              <div className="text-xs text-slate-500">ตอบถูก</div>
               <div className="mt-0.5 font-mono text-lg font-bold text-slate-900 tabular-nums">
-                {mode === 'sequence'
-                  ? summary.roundsCleared
-                  : `${summary.correct}/${summary.answered}`}
-                {accuracy !== null && mode !== 'sequence' && (
+                {`${summary.correct}/${summary.answered}`}
+                {accuracy !== null && (
                   <span className="ml-1 text-xs font-semibold text-slate-500">
                     ({accuracy}%)
                   </span>
@@ -1030,39 +817,20 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
         <span className="rounded-full bg-slate-900 px-3 py-1 text-xs font-bold text-white">
           คะแนน {stats.score.toLocaleString('th-TH')}
         </span>
-        {mode !== 'sequence' && (
-          <>
-            <span
-              className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold ${
-                stats.streak >= 3
-                  ? 'bg-orange-500 text-white'
-                  : 'bg-orange-100 text-orange-800'
-              }`}
-            >
-              <Flame className="h-3.5 w-3.5" /> ต่อเนื่อง {stats.streak}
-            </span>
-            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
-              ถูก {stats.correct}/{stats.answered}
-            </span>
-          </>
-        )}
-        {mode === 'sequence' && (
-          <>
-            <span className="rounded-full bg-violet-100 px-3 py-1 text-xs font-bold text-violet-800">
-              รอบที่ {stats.round ?? (prompt?.kind === 'sequence' ? prompt.round : 1)}
-            </span>
-            <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-50 px-3 py-1">
-              {Array.from({ length: Math.max(0, Math.min(5, stats.lives ?? 0)) }).map(
-                (_, i) => (
-                  <Heart key={i} className="h-4 w-4 fill-rose-500 text-rose-500" />
-                )
-              )}
-              {(stats.lives ?? 0) <= 0 && (
-                <span className="text-xs font-bold text-rose-600">หัวใจหมด</span>
-              )}
-            </span>
-          </>
-        )}
+        <>
+          <span
+            className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold ${
+              stats.streak >= 3
+                ? 'bg-orange-500 text-white'
+                : 'bg-orange-100 text-orange-800'
+            }`}
+          >
+            <Flame className="h-3.5 w-3.5" /> ต่อเนื่อง {stats.streak}
+          </span>
+          <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
+            ถูก {stats.correct}/{stats.answered}
+          </span>
+        </>
         {timeLeftSec !== null && (
           <span
             className={`ml-auto inline-flex items-center gap-1 rounded-full px-3 py-1 font-mono text-sm font-bold tabular-nums ${
@@ -1177,134 +945,6 @@ const ModeGame: React.FC<ModeGameProps> = ({ mode, weekend, ruleLinesTh, onCoins
           </div>
           <p className="mt-2 text-xs text-slate-400">กด Enter เพื่อส่งคำตอบได้เลย</p>
         </form>
-      )}
-
-      {prompt?.kind === 'sequence' && seqPhase === 'show' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 text-center">
-          <div className="text-sm font-bold text-slate-700">
-            จำลำดับนี้ให้ดี! ({prompt.sequence.length} ชิ้น)
-          </div>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            {prompt.sequence.map((item, i) => (
-              <div key={`${item.value}-${i}`} className="flex flex-col items-center gap-1">
-                <span
-                  style={chipStyle(item.color)}
-                  className="inline-flex min-h-[56px] min-w-[56px] items-center justify-center rounded-2xl border border-black/10 px-3 text-xl font-bold shadow-sm"
-                >
-                  {item.label}
-                </span>
-                <span className="text-[11px] font-semibold text-slate-400">{i + 1}</span>
-              </div>
-            ))}
-          </div>
-          <div className="mx-auto mt-5 h-2.5 max-w-md overflow-hidden rounded-full bg-slate-100">
-            <div
-              className="h-full rounded-full bg-violet-500 transition-[width] duration-100 ease-linear"
-              style={{ width: `${Math.round(showProgress * 100)}%` }}
-            />
-          </div>
-          <p className="mt-2 text-xs text-slate-400">ลำดับจะหายไปเมื่อแถบหมด แล้วเรียงกลับให้ถูก</p>
-        </div>
-      )}
-
-      {prompt?.kind === 'sequence' && seqPhase === 'recall' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="text-sm font-bold text-slate-700">
-              แตะเรียงลำดับเดิม ({pickedIds.length}/{prompt.sequence.length})
-            </div>
-            {recallLeftSec !== null && (
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-mono text-xs font-bold tabular-nums ${
-                  recallLeftSec <= 5.5
-                    ? 'animate-pulse bg-rose-600 text-white'
-                    : 'bg-slate-100 text-slate-700'
-                }`}
-              >
-                <Timer className="h-3.5 w-3.5" /> เวลาทาย {formatCountdown(recallLeftSec)}
-              </span>
-            )}
-          </div>
-
-          <div className="mt-3 flex min-h-[64px] flex-wrap items-center gap-2 rounded-xl border-2 border-dashed border-violet-200 bg-violet-50/60 p-3">
-            {pickedItems.length === 0 ? (
-              <span className="text-sm text-slate-400">คำตอบของคุณจะเรียงตรงนี้</span>
-            ) : (
-              pickedItems.map((item, i) => (
-                <span
-                  key={`${item.value}-${i}`}
-                  style={chipStyle(item.color)}
-                  className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-black/10 px-2.5 text-lg font-bold shadow-sm"
-                >
-                  {item.label}
-                </span>
-              ))
-            )}
-          </div>
-
-          <div className="mt-4 flex flex-wrap justify-center gap-2">
-            {choices.map((choice) => {
-              const used = pickedIds.includes(choice.id);
-              return (
-                <button
-                  key={choice.id}
-                  type="button"
-                  disabled={used || busy || Boolean(feedback)}
-                  onClick={() => {
-                    playCardFlip();
-                    setPickedIds((prev) =>
-                      prev.length >= prompt.sequence.length ? prev : [...prev, choice.id]
-                    );
-                  }}
-                  style={used ? undefined : chipStyle(choice.item.color)}
-                  className={`inline-flex min-h-[56px] min-w-[56px] items-center justify-center rounded-2xl border px-3 text-xl font-bold shadow-sm transition-opacity ${
-                    used
-                      ? 'border-slate-200 bg-slate-100 text-slate-300 opacity-50'
-                      : 'border-black/10 hover:opacity-85'
-                  }`}
-                >
-                  {choice.item.label}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              disabled={pickedIds.length === 0 || busy || Boolean(feedback)}
-              onClick={() => {
-                playClickSound();
-                setPickedIds((prev) => prev.slice(0, -1));
-              }}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-            >
-              <Undo2 className="h-4 w-4" /> ย้อนกลับ
-            </button>
-            <button
-              type="button"
-              disabled={pickedIds.length === 0 || busy || Boolean(feedback)}
-              onClick={() => {
-                playClickSound();
-                setPickedIds([]);
-              }}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-            >
-              <Eraser className="h-4 w-4" /> ล้าง
-            </button>
-            <button
-              type="button"
-              disabled={
-                pickedIds.length !== prompt.sequence.length || busy || Boolean(feedback)
-              }
-              onClick={submitSequence}
-              className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-5 py-2 text-sm font-bold text-white transition-colors disabled:opacity-50 ${meta.accentBtn}`}
-            >
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-              ส่งลำดับ
-            </button>
-          </div>
-        </div>
       )}
 
       <div className="flex flex-wrap items-center gap-2">
@@ -1780,7 +1420,6 @@ export const GameModes2Panel: React.FC<GameModes2PanelProps> = ({
   const weekend = me?.weekend ?? null;
   const tabs: { key: Modes2Tab; label: string; icon: React.ElementType }[] = [
     { key: 'mental', label: 'คิดเลขไว', icon: Calculator },
-    { key: 'sequence', label: 'ความจำลำดับ', icon: ListOrdered },
     { key: 'vocab', label: 'พิมพ์ศัพท์', icon: Keyboard },
     { key: 'league', label: 'ลีกห้องเรียน', icon: Trophy },
   ];
@@ -1854,14 +1493,6 @@ export const GameModes2Panel: React.FC<GameModes2PanelProps> = ({
       <div className={tab === 'mental' ? '' : 'hidden'}>
         <ModeGame
           mode="mental"
-          weekend={weekend}
-          ruleLinesTh={me?.ruleLinesTh ?? []}
-          onCoinsChanged={onCoinsChanged}
-        />
-      </div>
-      <div className={tab === 'sequence' ? '' : 'hidden'}>
-        <ModeGame
-          mode="sequence"
           weekend={weekend}
           ruleLinesTh={me?.ruleLinesTh ?? []}
           onCoinsChanged={onCoinsChanged}

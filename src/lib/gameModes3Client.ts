@@ -67,17 +67,11 @@ export interface Modes3AnswerResult {
 
 export interface PetState {
   name: string;
-  happiness: number;
-  moodTh: string;
   level: number;
   stage: number;
   stageLabelTh: string;
   stageEmoji: string;
   nextStage: { stage: number; labelTh: string; minLevel: number } | null;
-  feedLeftToday: number;
-  playLeftToday: number;
-  feedMaxPerDay: number;
-  playMaxPerDay: number;
   ownedAccessories: Array<{ id: string; labelTh: string }>;
   equippedAccessory: string | null;
   equippedAccessoryLabelTh: string | null;
@@ -195,11 +189,6 @@ export const finishModes3Run = (mode: Modes3Mode, runId: string) =>
 
 export const abandonModes3Run = (mode: Modes3Mode, runId: string) =>
   modes3Api<{ abandoned: boolean }>(`/api/game/modes3/${mode}/${runId}/abandon`, { method: 'POST', body: {} });
-
-export const petCareAction = (action: 'feed' | 'play') =>
-  modes3Api<{ xpGranted: number; pet: PetState; wallet: { coins: number; xp: number; level: number } }>(
-    `/api/game/pet/${action}`, { method: 'POST', body: {} }
-  );
 
 export const renamePet = (name: string) =>
   modes3Api<{ pet: PetState }>('/api/game/pet/rename', { method: 'POST', body: { name } });

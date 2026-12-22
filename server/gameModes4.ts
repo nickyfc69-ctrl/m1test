@@ -1,13 +1,13 @@
 /**
- * Modes4: ห้องทดลองวิทย์ (science lab experiments), ฟังศัพท์ (listening
- * vocab) and จับจุดเปลี่ยน (spot-the-change memory grid), plus guilds
- * (กิลด์) with collective weekly missions.
+ * Modes4: ห้องทดลองวิทย์ (science lab experiments) and ฟังศัพท์
+ * (listening vocab), plus guilds (กิลด์) with collective weekly
+ * missions. (Spot-the-change was removed; mode 'spot' returns 410.)
  *
  * Server-authoritative like modes2/modes3: prompts are generated here,
  * correct answers never leave this module before the player answers
  * (listening exception documented below), timers/scoring are server-side,
  * rewards use per-run cap 40 coins / 60 XP, per-mode daily source cap
- * 120 coins (arena_science / arena_listening / arena_spot), diminishing
+ * 120 coins (arena_science / arena_listening), diminishing
  * runs 1-3 full, 4-6 half, 7+ flat 8c/12xp, weekend coin multiplier
  * before the per-mode cap, then grantEconomyReward (global 600/900
  * caps). The pretest/curfew/grade gate applies on run start only;
@@ -79,7 +79,7 @@ export interface GameModes4Deps {
   ) => { blocked: boolean; body?: unknown } | null;
 }
 
-export type Modes4Mode = 'science' | 'listening' | 'spot';
+export type Modes4Mode = 'science' | 'listening';
 
 export const MODES4_RULES: Record<
   Modes4Mode,
@@ -87,13 +87,11 @@ export const MODES4_RULES: Record<
 > = {
   science: { labelTh: 'ห้องทดลองวิทย์', source: 'arena_science', maxCoinsPerRun: 40, maxXpPerRun: 60, dailySourceCap: 120, flatCoins: 8, flatXp: 12, perQuestionSec: 30 },
   listening: { labelTh: 'ฟังศัพท์', source: 'arena_listening', maxCoinsPerRun: 40, maxXpPerRun: 60, dailySourceCap: 120, flatCoins: 8, flatXp: 12, perQuestionSec: 20 },
-  spot: { labelTh: 'จับจุดเปลี่ยน', source: 'arena_spot', maxCoinsPerRun: 40, maxXpPerRun: 60, dailySourceCap: 120, flatCoins: 8, flatXp: 12, perQuestionSec: 15 },
 };
 
 export const MODES4_ROUNDS = 10;
 export const MODES4_FLAG_MS = 300;
 export const LISTENING_MAX_REPLAYS = 3;
-export const SPOT_LIVES = 3;
 const GRACE_MS = 2000;
 const IDLE_ABANDON_MS = 30 * 60_000;
 const KEEP_RECENT_ON_RESET = 20;
@@ -190,107 +188,6 @@ export function listeningPool(): ListeningWord[] {
 
 export function normalizeSpelling(text: unknown): string {
   return String(text ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-}
-
-/* ============================ spot grids ============================ */
-
-export const SPOT_SHAPES = ['circle', 'square', 'triangle', 'diamond', 'star', 'hexagon', 'heart', 'cross'] as const;
-export const SPOT_COLORS = ['red', 'blue', 'green', 'yellow', 'purple', 'orange', 'pink', 'teal'] as const;
-
-const SHAPE_LABEL_TH: Record<string, string> = {
-  circle: 'วงกลม', square: 'สี่เหลี่ยม', triangle: 'สามเหลี่ยม', diamond: 'ข้าวหลามตัด',
-  star: 'ดาว', hexagon: 'หกเหลี่ยม', heart: 'หัวใจ', cross: 'กากบาท',
-};
-const COLOR_LABEL_TH: Record<string, string> = {
-  red: 'สีแดง', blue: 'สีน้ำเงิน', green: 'สีเขียว', yellow: 'สีเหลือง',
-  purple: 'สีม่วง', orange: 'สีส้ม', pink: 'สีชมพู', teal: 'สีเขียวอมฟ้า',
-};
-
-export interface SpotCell {
-  id: string;
-  shape: string;
-  color: string;
-}
-
-export interface SpotRound {
-  gridSize: number;
-  showMs: number;
-  gridA: SpotCell[];
-  gridB: SpotCell[];
-  changedCellId: string;
-  changeDescTh: string;
-}
-
-/** Grid size ramp 3x3 -> 5x5 across the 10 rounds. */
-export function spotGridSizeFor(index: number): number {
-  if (index <= 2) return 3;
-  if (index <= 5) return 4;
-  return 5;
-}
-
-/**
- * Memorize time is generous and grows with grid size so children can
- * actually scan every cell: 3x3 = 6s, 4x4 = 9s, 5x5 = 12s.
- * (Previously 4.5s shrinking to 2s — players reported ไม่เห็นเปลี่ยน.)
- */
-export function spotShowMsFor(index: number): number {
-  const gridSize = spotGridSizeFor(index);
-  if (gridSize <= 3) return 6000;
-  if (gridSize === 4) return 9000;
-  return 12000;
-}
-
-/**
- * Build one spot round: gridA to memorize, gridB identical except exactly
- * one cell changes BOTH shape and color, so the change is unmistakably
- * visible (shape-only or color-only changes were too subtle / could look
- * identical). All shape/color combos in a grid are unique so the changed
- * cell is unambiguous.
- */
-export function buildSpotRound(index: number, rng: Rng = Math.random): SpotRound {
-  const gridSize = spotGridSizeFor(index);
-  const cellCount = gridSize * gridSize;
-  const combos: Array<{ shape: string; color: string }> = [];
-  for (const shape of SPOT_SHAPES) for (const color of SPOT_COLORS) combos.push({ shape, color });
-  const picked = sample(rng, combos, cellCount);
-  const gridA: SpotCell[] = picked.map((c, i) => ({ id: `c${i}`, shape: c.shape, color: c.color }));
-
-  const changedIdx = Math.floor(rng() * cellCount);
-  const original = gridA[changedIdx];
-  const usedCombos = new Set(gridA.map((c) => `${c.shape}/${c.color}`));
-  let replacement = original;
-  for (let attempt = 0; attempt < 50; attempt++) {
-    const candidate = {
-      shape: SPOT_SHAPES[Math.floor(rng() * SPOT_SHAPES.length)],
-      color: SPOT_COLORS[Math.floor(rng() * SPOT_COLORS.length)],
-    };
-    // BOTH must differ so the changed cell can never look the same.
-    if (candidate.shape === original.shape || candidate.color === original.color) continue;
-    if (usedCombos.has(`${candidate.shape}/${candidate.color}`)) continue;
-    replacement = { id: original.id, ...candidate };
-    break;
-  }
-  if (replacement === original) {
-    // Deterministic fallback: first free combo differing in both shape+color.
-    const free = combos.find(
-      (c) => !usedCombos.has(`${c.shape}/${c.color}`) && c.shape !== original.shape && c.color !== original.color
-    ) ?? combos.find((c) => !usedCombos.has(`${c.shape}/${c.color}`)) ?? combos[0];
-    replacement = { id: original.id, ...free };
-  }
-  const gridB = gridA.map((c, i) => (i === changedIdx ? replacement : c));
-  const row = Math.floor(changedIdx / gridSize) + 1;
-  const col = (changedIdx % gridSize) + 1;
-  const changeDescTh =
-    `ช่องแถวที่ ${row} คอลัมน์ที่ ${col} เปลี่ยนจาก${SHAPE_LABEL_TH[original.shape]}${COLOR_LABEL_TH[original.color]} ` +
-    `เป็น${SHAPE_LABEL_TH[replacement.shape]}${COLOR_LABEL_TH[replacement.color]}`;
-  return {
-    gridSize,
-    showMs: spotShowMsFor(index),
-    gridA,
-    gridB,
-    changedCellId: original.id,
-    changeDescTh,
-  };
 }
 
 /* ============================ reward math (modes3 mirror) ============================ */
@@ -515,7 +412,7 @@ interface Modes4State {
 function freshState(grade: GradeLevel, now: number): Modes4State {
   return {
     score: 0, streak: 0, maxStreak: 0, correct: 0, answered: 0, flagged: 0,
-    index: 0, lives: SPOT_LIVES, grade, promptStartedAt: now, current: null, usedIds: [],
+    index: 0, lives: 3, grade, promptStartedAt: now, current: null, usedIds: [],
   };
 }
 
@@ -639,29 +536,14 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
       };
       return true;
     }
-    // spot
-    const round = buildSpotRound(state.index, rng);
-    state.current = {
-      gridSize: round.gridSize, showMs: round.showMs,
-      gridA: round.gridA, gridB: round.gridB,
-      changedCellId: round.changedCellId, changeDescTh: round.changeDescTh,
-      phase: 'memorize', memorizeStartedAt: now,
-    };
-    return true;
+    return false;
   };
 
   const promptFor = (mode: Modes4Mode, state: Modes4State, now: number) => {
     const current = state.current ?? {};
-    let perQuestionSec = MODES4_RULES[mode].perQuestionSec;
-    let timeLeftSec: number;
-    if (mode === 'spot' && current.phase === 'memorize') {
-      const showMs = Number(current.showMs ?? 0);
-      perQuestionSec = Math.ceil(showMs / 1000);
-      timeLeftSec = Math.max(0, Math.ceil((showMs - (now - Number(current.memorizeStartedAt ?? now))) / 1000));
-    } else {
-      const elapsedSec = Math.max(0, (now - state.promptStartedAt) / 1000);
-      timeLeftSec = Math.max(0, Math.ceil(perQuestionSec - elapsedSec));
-    }
+    const perQuestionSec = MODES4_RULES[mode].perQuestionSec;
+    const elapsedSec = Math.max(0, (now - state.promptStartedAt) / 1000);
+    const timeLeftSec = Math.max(0, Math.ceil(perQuestionSec - elapsedSec));
     const base = {
       index: state.index,
       totalRounds: MODES4_ROUNDS,
@@ -685,26 +567,14 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
         },
       };
     }
-    if (mode === 'listening') {
-      return {
-        ...base,
-        listening: {
-          answerType: String(current.answerType ?? 'meaning'),
-          choices: (current.choices as string[]) ?? [],
-          replaysLeft: Math.max(0, LISTENING_MAX_REPLAYS - Number(current.replaysUsed ?? 0)),
-          // Client TTS needs the word; see honesty note in the file header.
-          speakWord: String(current.word ?? ''),
-        },
-      };
-    }
-    const phase = current.phase === 'find' ? 'find' : 'memorize';
     return {
       ...base,
-      spot: {
-        grid: (phase === 'find' ? current.gridB : current.gridA) as SpotCell[] ?? [],
-        gridSize: Number(current.gridSize ?? 3),
-        showMs: phase === 'find' ? 0 : Number(current.showMs ?? 0),
-        phase,
+      listening: {
+        answerType: String(current.answerType ?? 'meaning'),
+        choices: (current.choices as string[]) ?? [],
+        replaysLeft: Math.max(0, LISTENING_MAX_REPLAYS - Number(current.replaysUsed ?? 0)),
+        // Client TTS needs the word; see honesty note in the file header.
+        speakWord: String(current.word ?? ''),
       },
     };
   };
@@ -741,6 +611,11 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
     const run = db.prepare('SELECT * FROM game_modes4_runs WHERE id = ?').get(id) as unknown as Modes4RunRow | undefined;
     if (!run || run.uid !== principal.id) {
       fail(res, 404, 'ไม่พบรอบการเล่นนี้', 'RUN_NOT_FOUND');
+      return null;
+    }
+    if ((run.mode as string) === 'spot') {
+      // Legacy spot-the-change run from before the mode was removed.
+      fail(res, 410, 'โหมดจับจุดเปลี่ยนถูกถอดออกแล้ว', 'MODE_REMOVED');
       return null;
     }
     const state: Modes4State = { ...freshState('P6', now), ...(JSON.parse(run.state_json) as Partial<Modes4State>) };
@@ -866,7 +741,10 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
     const principal = principalOf(req, res);
     if (!principal) return;
     const modeRaw = String((req.body as Record<string, unknown> | undefined)?.mode ?? '');
-    if (modeRaw !== 'science' && modeRaw !== 'listening' && modeRaw !== 'spot') {
+    if (modeRaw === 'spot') {
+      return fail(res, 410, 'โหมดจับจุดเปลี่ยนถูกถอดออกแล้ว', 'MODE_REMOVED');
+    }
+    if (modeRaw !== 'science' && modeRaw !== 'listening') {
       return fail(res, 400, 'โหมดเกมไม่ถูกต้อง', 'INVALID_MODE');
     }
     const mode = modeRaw as Modes4Mode;
@@ -893,44 +771,12 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
     return res.json({ ok: true, runId, mode, prompt: promptFor(mode, state, now) });
   });
 
-  /* ---------- spot advance (memorize -> find) ---------- */
+  /* ---------- advance (was spot memorize -> find; mode removed) ---------- */
 
   router.post('/game/modes4/runs/:runId/advance', requireVerifiedUser(), (req: Modes4Request, res) => {
     const principal = principalOf(req, res);
     if (!principal) return;
-    const now = nowFn();
-    if (rateLimited(principal.id, 'modes4-action', ACTION_RATE_PER_MIN, now)) {
-      return fail(res, 429, 'ส่งคำสั่งถี่เกินไป กรุณารอสักครู่', 'RATE_LIMITED');
-    }
-    const loaded = loadOwnedRun(req, res, principal, now);
-    if (!loaded) return;
-    const { run, state } = loaded;
-    if (run.mode !== 'spot') {
-      return fail(res, 400, 'โหมดนี้ไม่มีขั้นตอนจำภาพ', 'INVALID_MODE_FOR_ACTION');
-    }
-    if (run.status !== 'playing' || !state.current) {
-      return fail(res, 409, 'รอบนี้จบไปแล้ว กรุณาเริ่มรอบใหม่', 'RUN_NOT_PLAYING');
-    }
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    if (Number(body.index) !== state.index) {
-      return fail(res, 409, 'คำสั่งซ้ำหรือข้ามข้อ กรุณารอข้อปัจจุบัน', 'ANSWER_OUT_OF_ORDER');
-    }
-    if (state.current.phase === 'find') {
-      // Idempotent retry: already advanced, return the find prompt again.
-      return res.json({ ok: true, prompt: promptFor('spot', state, now) });
-    }
-    const memorizeStartedAt = Number(state.current.memorizeStartedAt ?? now);
-    const showMs = Number(state.current.showMs ?? 0);
-    const elapsedMs = now - memorizeStartedAt;
-    if (elapsedMs < showMs) {
-      return fail(res, 409, 'ยังอยู่ในช่วงจำภาพ กรุณารอให้ครบเวลา', 'TOO_EARLY', {
-        retryAfterMs: showMs - elapsedMs,
-      });
-    }
-    state.current.phase = 'find';
-    state.promptStartedAt = now;
-    saveRun(run, state, {}, now);
-    return res.json({ ok: true, prompt: promptFor('spot', state, now) });
+    return fail(res, 410, 'โหมดจับจุดเปลี่ยนถูกถอดออกแล้ว', 'MODE_REMOVED');
   });
 
   /* ---------- listening replay ---------- */
@@ -994,10 +840,6 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
     if (Number(body.index) !== state.index) {
       return fail(res, 409, 'คำตอบซ้ำหรือข้ามข้อ กรุณารอข้อปัจจุบัน', 'ANSWER_OUT_OF_ORDER');
     }
-    if (mode === 'spot' && state.current.phase !== 'find') {
-      return fail(res, 409, 'ยังอยู่ในช่วงจำภาพ ต้องรอภาพเปลี่ยนก่อนจึงตอบได้', 'SPOT_NOT_READY');
-    }
-
     const perQuestionMs = MODES4_RULES[mode].perQuestionSec * 1000;
     const elapsedMs = now - state.promptStartedAt;
     const timeout = elapsedMs > perQuestionMs + GRACE_MS;
@@ -1006,9 +848,6 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
     let correct = false;
     let correctAnswerTh = '';
     let explanationTh = '';
-    // Spot only: before/after grids returned AFTER answering so the UI can
-    // show exactly what changed. Never included in a prompt (no leak).
-    let spotReveal: Record<string, unknown> | undefined;
     if (mode === 'science') {
       const choice = Number(body.choiceIndex);
       const choices = (state.current.choices as string[]) ?? [];
@@ -1018,7 +857,7 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
       correct = choice === Number(state.current.correctIndex);
       correctAnswerTh = String(state.current.correctAnswerTh ?? '');
       explanationTh = String(state.current.explanationTh ?? '');
-    } else if (mode === 'listening') {
+    } else {
       const word = String(state.current.word ?? '');
       const meaningTh = String(state.current.meaningTh ?? '');
       if (state.current.answerType === 'meaning') {
@@ -1036,24 +875,6 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
       }
       correctAnswerTh = `${word} แปลว่า ${meaningTh}`;
       explanationTh = `คำว่า "${word}" แปลว่า ${meaningTh}`;
-    } else {
-      const cellId = String(body.cellId ?? '');
-      const gridA = (state.current.gridA as SpotCell[]) ?? [];
-      const gridB = (state.current.gridB as SpotCell[]) ?? [];
-      // Timeout with no tap is a valid wrong answer, not a 400.
-      if (!timeout && !gridB.some((c) => c.id === cellId)) {
-        return fail(res, 400, 'ช่องที่เลือกไม่ถูกต้อง', 'INVALID_CELL');
-      }
-      correct = !timeout && cellId === String(state.current.changedCellId ?? '');
-      correctAnswerTh = String(state.current.changeDescTh ?? '');
-      explanationTh = String(state.current.changeDescTh ?? '');
-      spotReveal = {
-        gridSize: Number(state.current.gridSize ?? 3),
-        beforeGrid: gridA,
-        afterGrid: gridB,
-        changedCellId: String(state.current.changedCellId ?? ''),
-        selectedCellId: gridB.some((c) => c.id === cellId) ? cellId : null,
-      };
     }
     if (timeout || flagged) correct = false;
 
@@ -1069,7 +890,6 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
       state.score += points;
     } else {
       state.streak = 0;
-      if (mode === 'spot') state.lives = Math.max(0, state.lives - 1);
     }
     state.index += 1;
 
@@ -1077,9 +897,8 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
       ok: true, correct, flagged, timeout, points, score: state.score,
       streak: state.streak, correctCount: state.correct, answered: state.answered,
       lives: state.lives, correctAnswerTh, explanationTh,
-      ...(spotReveal ? { spotReveal } : {}),
     };
-    const finishedAll = state.answered >= MODES4_ROUNDS || (mode === 'spot' && state.lives <= 0);
+    const finishedAll = state.answered >= MODES4_ROUNDS;
     if (finishedAll) {
       const { summary } = finalizeRun(run, state, now, req);
       return res.json({ ...resultBase, finished: true, summary });
