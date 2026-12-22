@@ -80,7 +80,10 @@ export type GameMode =
   | 'sequence'
   | 'vocab'
   | 'map'
-  | 'sentence';
+  | 'sentence'
+  | 'science'
+  | 'listening'
+  | 'spot';
 
 const SUBJECTS = ['math', 'science', 'english', 'thai', 'social', 'aptitude'];
 export const CHALLENGE_QUESTION_COUNT = 10;
@@ -121,6 +124,9 @@ export const EXPANSION_BADGES: ExpansionBadgeDef[] = [
   { id: 'first-win-vocab', label: 'พิมพ์ศัพท์ครั้งแรก', desc: 'โหมดพิมพ์ศัพท์ตอบถูกอย่างน้อย 10 คำในรอบเดียว', reward: 30 },
   { id: 'first-win-map', label: 'นักสำรวจแผนที่ไทย', desc: 'โหมดแผนที่ประเทศไทยตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'first-win-sentence', label: 'นักเรียงประโยค', desc: 'โหมดเรียงประโยคตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'science_lab', label: 'นักวิทยาศาสตร์น้อย', desc: 'โหมดห้องทดลองวิทย์ตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'listening_ear', label: 'หูทองคำ', desc: 'โหมดฟังศัพท์ตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'spot_master', label: 'ตาดีจับจุดเปลี่ยน', desc: 'โหมดจับจุดเปลี่ยนตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'season-top10', label: 'ติด Top 10 ฤดูกาล', desc: 'จบฤดูกาลรายเดือนด้วยอันดับ 1-10', reward: 100 },
   { id: 'pretest-streak-7', label: 'ผ่าน Pretest 7 วันติด', desc: 'ผ่าน Daily Pretest ติดต่อกัน 7 วัน', reward: 100 },
   { id: 'correct-100', label: 'ตอบถูกครบ 100 ข้อ', desc: 'ตอบถูกสะสมครบ 100 ข้อจากทุกโหมดเซิร์ฟเวอร์', reward: 50 },
@@ -231,6 +237,45 @@ export function ensureGameExpansionSchema(db: DatabaseSync): void {
       seen_at INTEGER NOT NULL,
       PRIMARY KEY (uid, mode, deck, question_id)
     );
+    CREATE TABLE IF NOT EXISTS game_guilds (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      code TEXT NOT NULL UNIQUE,
+      leader_uid TEXT NOT NULL,
+      announcement TEXT NOT NULL DEFAULT '',
+      announcement_at INTEGER,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS game_guild_members (
+      guild_id TEXT NOT NULL,
+      uid TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL DEFAULT '',
+      joined_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, uid)
+    );
+    CREATE INDEX IF NOT EXISTS idx_guild_members_guild ON game_guild_members (guild_id);
+    CREATE TABLE IF NOT EXISTS guild_events (
+      id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL,
+      uid TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      amount INTEGER NOT NULL DEFAULT 0,
+      week_key TEXT NOT NULL,
+      event_key TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      UNIQUE (event_key, kind)
+    );
+    CREATE INDEX IF NOT EXISTS idx_guild_events_guild_week ON guild_events (guild_id, week_key, kind);
+    CREATE TABLE IF NOT EXISTS game_guild_mission_claims (
+      guild_id TEXT NOT NULL,
+      uid TEXT NOT NULL,
+      week_key TEXT NOT NULL,
+      mission_id TEXT NOT NULL,
+      reward INTEGER NOT NULL,
+      granted INTEGER NOT NULL DEFAULT 0,
+      claimed_at INTEGER NOT NULL,
+      PRIMARY KEY (uid, week_key, mission_id)
+    );
   `);
 }
 
@@ -322,7 +367,7 @@ export function isModeWin(
   if (mode === 'tower') return (s.floorsCleared ?? 0) >= 10;
   if (mode === 'match') return (s.wavesCleared ?? 0) >= 2 || (s.pairsMatched ?? 0) >= 12;
   if (mode === 'mental' || mode === 'vocab') return (s.correct ?? 0) >= 10;
-  if (mode === 'map' || mode === 'sentence') return (s.correct ?? 0) >= 7;
+  if (mode === 'map' || mode === 'sentence' || mode === 'science' || mode === 'listening' || mode === 'spot') return (s.correct ?? 0) >= 7;
   if (mode === 'sequence') return (s.roundsCleared ?? s.floorsCleared ?? 0) >= 5;
   return false;
 }
@@ -343,7 +388,8 @@ export function computeEventPoints(input: GameEventInput): number {
   } else if (
     input.mode === 'pvp' || input.mode === 'ai' || input.mode === 'challenge' || input.mode === 'match' ||
     input.mode === 'mental' || input.mode === 'vocab' || input.mode === 'sequence' ||
-    input.mode === 'map' || input.mode === 'sentence'
+    input.mode === 'map' || input.mode === 'sentence' ||
+    input.mode === 'science' || input.mode === 'listening' || input.mode === 'spot'
   ) {
     points = input.score ?? (input.correct ?? 0) * 100;
   } else if (input.mode === 'tower') {
@@ -357,6 +403,70 @@ export function computeEventPoints(input: GameEventInput): number {
     points = (input.correct ?? 0) * 100 + (input.mode === 'boss' && input.win ? 200 : 0);
   }
   return Math.max(0, Math.min(MAX_EVENT_POINTS, Math.floor(points) || 0));
+}
+
+/* ============================ guild weekly mission hook ============================ */
+
+export type GuildEventKind = 'correct' | 'games' | 'pretest_pass';
+
+/** Guild id of the user's current guild, or null. */
+export function guildIdForUser(db: DatabaseSync, uid: string): string | null {
+  ensureGameExpansionSchema(db);
+  const row = db
+    .prepare('SELECT guild_id FROM game_guild_members WHERE uid = ?')
+    .get(uid) as unknown as { guild_id: string } | undefined;
+  return row?.guild_id ?? null;
+}
+
+/**
+ * Record collective guild-mission progress for the guild the user belongs
+ * to right now. Idempotent on (eventKey, kind): replays / double hooks
+ * (modes4 finish + recordGameEvent) never double-count. Users without a
+ * guild record nothing, so joining later does not retro-credit old play.
+ */
+export function recordGuildProgress(
+  db: DatabaseSync,
+  uid: string,
+  kind: GuildEventKind,
+  amount: number,
+  eventKey: string,
+  now: number = Date.now()
+): boolean {
+  if (!Number.isFinite(amount) || amount <= 0) return false;
+  const guildId = guildIdForUser(db, uid);
+  if (!guildId) return false;
+  const res = db
+    .prepare(
+      `INSERT OR IGNORE INTO guild_events
+         (id, guild_id, uid, kind, amount, week_key, event_key, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(`gev_guild_${crypto.randomUUID()}`, guildId, uid, kind,
+      Math.floor(amount), weekKeyFor(now), `${uid}:${eventKey}`, now) as unknown as { changes: number };
+  return Number(res.changes ?? 0) > 0;
+}
+
+/**
+ * Central guild hook, called from recordGameEvent for every server-scored
+ * finish (all modes incl. modes4 and the Daily Pretest pass, which records
+ * a 'pretest' event): correct answers count toward the collective correct
+ * mission; finished games count toward the games mission; a pretest pass
+ * counts toward the pretest mission instead of the games mission.
+ */
+export function recordGuildProgressForEvent(
+  db: DatabaseSync,
+  uid: string,
+  eventId: string,
+  mode: GameMode,
+  correct: number,
+  now: number = Date.now()
+): void {
+  recordGuildProgress(db, uid, 'correct', correct, eventId, now);
+  if (mode === 'pretest') {
+    recordGuildProgress(db, uid, 'pretest_pass', 1, eventId, now);
+  } else {
+    recordGuildProgress(db, uid, 'games', 1, eventId, now);
+  }
 }
 
 /**
@@ -412,6 +522,13 @@ export function recordGameEvent(
       now
     ) as unknown as { changes: number };
   const recorded = Number(res.changes ?? 0) > 0;
+  if (recorded && input.eligible !== false) {
+    try {
+      recordGuildProgressForEvent(db, input.uid, input.eventId, input.mode, correct, now);
+    } catch (err) {
+      console.error('[game-expansion] guild progress hook failed', input.uid, err);
+    }
+  }
   let newBadges: string[] = [];
   try {
     newBadges = syncExpansionBadges(db, input.uid, now, {
@@ -634,6 +751,15 @@ function collectBadgeStats(db: DatabaseSync, uid: string): BadgeStats {
     );
   }
 
+  if (tableExists(db, 'game_modes4_runs')) {
+    legacyCorrect += statNum(
+      db,
+      `SELECT COALESCE(SUM(correct),0) AS n FROM game_modes4_runs
+       WHERE uid = ? AND status = 'finished' AND flagged < 3`,
+      [uid]
+    );
+  }
+
   return {
     winsByMode,
     pvpWins,
@@ -655,6 +781,9 @@ function earnedBadgeIds(stats: BadgeStats): Set<string> {
   for (const mode of ['bomb', 'boss', 'blitz', 'tower', 'match', 'mental', 'sequence', 'vocab', 'map', 'sentence']) {
     if ((stats.winsByMode[mode] ?? 0) >= 1) earned.add(`first-win-${mode}`);
   }
+  if ((stats.winsByMode['science'] ?? 0) >= 1) earned.add('science_lab');
+  if ((stats.winsByMode['listening'] ?? 0) >= 1) earned.add('listening_ear');
+  if ((stats.winsByMode['spot'] ?? 0) >= 1) earned.add('spot_master');
   if (stats.pretestStreak >= 7) earned.add('pretest-streak-7');
   if (stats.totalCorrect >= 100) earned.add('correct-100');
   if (stats.totalCorrect >= 500) earned.add('correct-500');

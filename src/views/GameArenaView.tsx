@@ -119,6 +119,7 @@ import { ShopPanel } from '../components/game/ShopPanel';
 import { GameExpansionPanel } from '../components/game/GameExpansionPanel';
 import { GameModes2Panel, WeekendEventBanner } from '../components/game/GameModes2Panel';
 import { GameModes3Panel } from '../components/game/GameModes3Panel';
+import { GameModes4Panel } from '../components/game/GameModes4Panel';
 import { getEquippedAvatar } from '../lib/gameShop';
 import {
   ECONOMY_OFFLINE_MESSAGE,
@@ -154,7 +155,7 @@ type ArenaPhase =
   | 'AI_BOSS_DUEL'
   | 'GAME_SHOP'
   | 'SUMMARY';
-type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'game_shop' | 'history' | 'expansion' | 'modes2' | 'modes3';
+type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'game_shop' | 'history' | 'expansion' | 'modes2' | 'modes3' | 'modes4';
 
 interface GameArenaViewProps {
   userId: string;
@@ -2789,6 +2790,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             { key: 'expansion', label: 'ภารกิจ & ท้าทายเพื่อน', icon: Trophy },
             { key: 'modes2', label: 'โหมดใหม่ & ลีกห้องเรียน', icon: Sparkles },
             { key: 'modes3', label: 'แผนที่ไทย & คู่หู & ฤดูกาล', icon: Trophy },
+            { key: 'modes4', label: 'ห้องทดลอง & ฟังเสียง & กิลด์', icon: Sparkles },
             { key: 'history', label: 'ประวัติเกม', icon: History },
           ] as const
         ).map((tab) => {
@@ -3590,6 +3592,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       {/* TAB: THAI MAP / SENTENCE / PET / SEASON */}
       {hubTab === 'modes3' && (
         <GameModes3Panel
+          userId={userId}
+          studentName={studentName}
+          onCoinsChanged={() => void refreshEconomy()}
+        />
+      )}
+
+      {/* TAB: SCIENCE LAB / LISTENING / SPOT THE CHANGE / GUILD */}
+      {hubTab === 'modes4' && (
+        <GameModes4Panel
           userId={userId}
           studentName={studentName}
           onCoinsChanged={() => void refreshEconomy()}
