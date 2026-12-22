@@ -86,6 +86,7 @@ import {
 } from './dailyPretest.ts';
 import { registerCurfewRoutes } from './curfew.ts';
 import { registerAdminOverviewRoutes } from './adminOverviewRoutes.ts';
+import { registerQcBatchRoutes } from './qcBatchRoutes.ts';
 import { grantExamReward, registerEconomyRoutes } from './economyRoutes.ts';
 import { recordGameEvent, registerGameExpansionRoutes } from './gameExpansion.ts';
 import { registerGameModes2Routes } from './gameModes2.ts';
@@ -1430,6 +1431,8 @@ export function createSecureExamRouter(
   /* ==================== ADMIN OVERVIEW & TOOLS ==================== */
 
   registerAdminOverviewRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
+  registerQcBatchRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
+  registerQcBatchRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
 
   /* ==================== ADMIN QUESTION BANK & PHASE 5 ACADEMIC QC ENDPOINTS ==================== */
 

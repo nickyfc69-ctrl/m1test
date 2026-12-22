@@ -41,3 +41,39 @@ export const adminReviewQuestion = (id: string, action: 'approve' | 'reject', ed
 export const fetchAnnouncement = () => adminApi<{ text: string; enabled: boolean }>('/api/announcement');
 export const saveAnnouncement = (text: string, enabled: boolean) =>
   adminApi('/api/admin/announcement', { method: 'PUT', body: JSON.stringify({ text, enabled }) });
+
+/* ---- QC batch review (Human QC) ---- */
+export const fetchQcStats = () => adminApi<any>('/api/admin/qc/stats');
+export const fetchQcBatch = (params: Record<string, string>) =>
+  adminApi<any>(`/api/admin/qc/batch?${new URLSearchParams(params).toString()}`);
+export const qcBatchReview = (body: {
+  action: 'approve' | 'reject';
+  ids: string[];
+  attestation: boolean;
+  subject?: string;
+  notes?: Record<string, string>;
+}) => adminApi<any>('/api/admin/qc/batch-review', { method: 'POST', body: JSON.stringify(body) });
+export const qcApproveRest = (body: {
+  subject: string;
+  sampleIds: string[];
+  attestation: boolean;
+  confirm: boolean;
+}) => adminApi<any>('/api/admin/qc/approve-rest', { method: 'POST', body: JSON.stringify(body) });
+
+export async function downloadQcCsv(): Promise<void> {
+  const user = firebaseAuth.currentUser;
+  if (!user) throw new Error('กรุณาเข้าสู่ระบบก่อน');
+  const token = await getCachedIdToken(user);
+  const res = await fetch('/api/admin/qc/export.csv', {
+    headers: { Authorization: `Bearer ${token}`, 'X-Requested-With': 'SmartM1Client' },
+    credentials: 'include',
+  });
+  if (!res.ok) throw new Error('ดาวน์โหลด CSV ไม่สำเร็จ');
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'qc-progress.csv';
+  a.click();
+  URL.revokeObjectURL(url);
+}

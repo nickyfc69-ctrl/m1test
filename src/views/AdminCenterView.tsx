@@ -95,6 +95,7 @@ import { AdminGradePlanSettings } from '../components/GradeCountdownCard';
 import { QuestionImportModal } from '../components/QuestionImportModal';
 import { AdminActivityMonitorPanel } from '../components/AdminActivityMonitorPanel';
 import { AdminOverviewPanel } from '../components/AdminOverviewPanel';
+import { QcBatchReviewPanel } from '../components/QcBatchReviewPanel';
 import {
   AdminUserPasswordActionModal,
   CreateUserWithPasswordModal,
@@ -974,6 +975,7 @@ export const AdminCenterView: React.FC<AdminCenterViewProps> = ({
             </div>
           </div>
 
+          <QcBatchReviewPanel />
           <AcademicQualityControlPanel key={qcRefreshKey} />
         </div>
       )}
