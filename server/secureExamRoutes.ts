@@ -93,6 +93,7 @@ import { registerGameModes3Routes } from './gameModes3.ts';
 import { registerGameModes4Routes } from './gameModes4.ts';
 import { registerGameModes5Routes } from './gameModes5.ts';
 import { registerGameModes6Routes } from './gameModes6.ts';
+import { registerGameModes7Routes } from './gameModes7.ts';
 
 interface SecureExamRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -1407,6 +1408,16 @@ export function createSecureExamRouter(
   });
 
   registerGameModes6Routes(router, {
+    db, requireVerifiedUser, logAudit, getClientIp,
+    checkGate: (principal, now) => {
+      const gate = checkDailyPretestGate(db, principal, now);
+      return gate.blocked
+        ? { blocked: true, body: dailyPretestBlockedBody(gate.status, gate.curfew, gate.gradePlan) }
+        : { blocked: false };
+    },
+  });
+
+  registerGameModes7Routes(router, {
     db, requireVerifiedUser, logAudit, getClientIp,
     checkGate: (principal, now) => {
       const gate = checkDailyPretestGate(db, principal, now);

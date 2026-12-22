@@ -1129,6 +1129,23 @@ export function missionProgress(
     } catch { /* optional */ }
   }
 
+  // Modes7 solo runs (remedial/chart/geometry/idiom, server/gameModes7.ts).
+  if (tableExists(db, 'game_modes7_runs')) {
+    try {
+      const rows = db.prepare(
+        `SELECT mode, COUNT(*) AS runs, COALESCE(SUM(correct),0) AS correct_sum
+         FROM game_modes7_runs WHERE uid=? AND status='finished' AND flagged<3
+           AND finished_at>=? AND finished_at<? AND answered>=4 GROUP BY mode`
+      ).all(uid, startMs, endMs) as unknown as Array<{mode:string;runs:number;correct_sum:number}>;
+      for (const row of rows) {
+        const runs = Math.max(0, Math.floor(Number(row.runs)||0));
+        if (!runs) continue;
+        soloRuns += runs; matches += runs; modes.add(row.mode);
+        correct += Math.max(0, Math.floor(Number(row.correct_sum)||0));
+      }
+    } catch { /* optional */ }
+  }
+
   if (tableExists(db, 'challenge_attempts')) {
     const challenges = pvpStat(
       db,

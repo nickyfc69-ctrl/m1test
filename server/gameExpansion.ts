@@ -89,7 +89,11 @@ export type GameMode =
   | 'remedial'
   | 'chart'
   | 'geometry'
-  | 'idiom';
+  | 'idiom'
+  | 'wordproblem'
+  | 'sciencevisual'
+  | 'dialogue'
+  | 'civics';
 
 const SUBJECTS = ['math', 'science', 'english', 'thai', 'social', 'aptitude'];
 export const CHALLENGE_QUESTION_COUNT = 10;
@@ -139,6 +143,10 @@ export const EXPANSION_BADGES: ExpansionBadgeDef[] = [
   { id: 'chart_reader', label: 'นักอ่านกราฟ', desc: 'โหมดอ่านตารางกราฟตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'geometry_master', label: 'เซียนเรขาคณิต', desc: 'โหมดเรขาคณิตภาพตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'idiom_master', label: 'เซียนสำนวนไทย', desc: 'โหมดคำไทยสำนวนตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'wordproblem_master', label: 'เซียนโจทย์ปัญหา', desc: 'โหมดโจทย์ปัญหาคณิตขั้นตอนตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'sciencevisual_master', label: 'นักวิทยาศาสตร์ภาพ', desc: 'โหมดวิทยาศาสตร์ภาพตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'dialogue_master', label: 'นักสนทนาอังกฤษ', desc: 'โหมดอังกฤษสนทนาตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'civics_master', label: 'พลเมืองดีเด่น', desc: 'โหมดสังคมพลเมืองตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'season-top10', label: 'ติด Top 10 ฤดูกาล', desc: 'จบฤดูกาลรายเดือนด้วยอันดับ 1-10', reward: 100 },
   { id: 'pretest-streak-7', label: 'ผ่าน Pretest 7 วันติด', desc: 'ผ่าน Daily Pretest ติดต่อกัน 7 วัน', reward: 100 },
   { id: 'correct-100', label: 'ตอบถูกครบ 100 ข้อ', desc: 'ตอบถูกสะสมครบ 100 ข้อจากทุกโหมดเซิร์ฟเวอร์', reward: 50 },
@@ -376,7 +384,7 @@ export function isModeWin(
   if (mode === 'tower') return (s.floorsCleared ?? 0) >= 10;
   if (mode === 'match') return (s.wavesCleared ?? 0) >= 2 || (s.pairsMatched ?? 0) >= 12;
   if (mode === 'mental' || mode === 'vocab') return (s.correct ?? 0) >= 10;
-  if (mode === 'map' || mode === 'sentence' || mode === 'science' || mode === 'listening' || mode === 'reading' || mode === 'fraction' || mode === 'remedial' || mode === 'chart' || mode === 'geometry' || mode === 'idiom') return (s.correct ?? 0) >= 7;
+  if (mode === 'map' || mode === 'sentence' || mode === 'science' || mode === 'listening' || mode === 'reading' || mode === 'fraction' || mode === 'remedial' || mode === 'chart' || mode === 'geometry' || mode === 'idiom' || mode === 'wordproblem' || mode === 'sciencevisual' || mode === 'dialogue' || mode === 'civics') return (s.correct ?? 0) >= 7;
   if (mode === 'history') return (s.correct ?? 0) >= 6;
   if (mode === 'quest') return (s.correct ?? 0) >= 4;
   return false;
@@ -400,7 +408,8 @@ export function computeEventPoints(input: GameEventInput): number {
     input.mode === 'map' || input.mode === 'sentence' ||
     input.mode === 'science' || input.mode === 'listening' ||
     input.mode === 'reading' || input.mode === 'fraction' || input.mode === 'history' || input.mode === 'quest' ||
-    input.mode === 'remedial' || input.mode === 'chart' || input.mode === 'geometry' || input.mode === 'idiom'
+    input.mode === 'remedial' || input.mode === 'chart' || input.mode === 'geometry' || input.mode === 'idiom' ||
+    input.mode === 'wordproblem' || input.mode === 'sciencevisual' || input.mode === 'dialogue' || input.mode === 'civics'
   ) {
     points = input.score ?? (input.correct ?? 0) * 100;
   } else if (input.mode === 'tower') {
@@ -815,6 +824,10 @@ function earnedBadgeIds(stats: BadgeStats): Set<string> {
   if ((stats.winsByMode['chart'] ?? 0) >= 1) earned.add('chart_reader');
   if ((stats.winsByMode['geometry'] ?? 0) >= 1) earned.add('geometry_master');
   if ((stats.winsByMode['idiom'] ?? 0) >= 1) earned.add('idiom_master');
+  if ((stats.winsByMode['wordproblem'] ?? 0) >= 1) earned.add('wordproblem_master');
+  if ((stats.winsByMode['sciencevisual'] ?? 0) >= 1) earned.add('sciencevisual_master');
+  if ((stats.winsByMode['dialogue'] ?? 0) >= 1) earned.add('dialogue_master');
+  if ((stats.winsByMode['civics'] ?? 0) >= 1) earned.add('civics_master');
   if (stats.pretestStreak >= 7) earned.add('pretest-streak-7');
   if (stats.totalCorrect >= 100) earned.add('correct-100');
   if (stats.totalCorrect >= 500) earned.add('correct-500');
