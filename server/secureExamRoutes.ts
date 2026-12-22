@@ -91,6 +91,7 @@ import { recordGameEvent, registerGameExpansionRoutes } from './gameExpansion.ts
 import { registerGameModes2Routes } from './gameModes2.ts';
 import { registerGameModes3Routes } from './gameModes3.ts';
 import { registerGameModes4Routes } from './gameModes4.ts';
+import { registerGameModes5Routes } from './gameModes5.ts';
 
 interface SecureExamRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -1386,6 +1387,16 @@ export function createSecureExamRouter(
     requireVerifiedUser,
     logAudit,
     getClientIp,
+    checkGate: (principal, now) => {
+      const gate = checkDailyPretestGate(db, principal, now);
+      return gate.blocked
+        ? { blocked: true, body: dailyPretestBlockedBody(gate.status, gate.curfew, gate.gradePlan) }
+        : { blocked: false };
+    },
+  });
+
+  registerGameModes5Routes(router, {
+    db, requireVerifiedUser, logAudit, getClientIp,
     checkGate: (principal, now) => {
       const gate = checkDailyPretestGate(db, principal, now);
       return gate.blocked

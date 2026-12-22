@@ -83,7 +83,11 @@ export type GameMode =
   | 'sentence'
   | 'science'
   | 'listening'
-  | 'spot';
+  | 'spot'
+  | 'reading'
+  | 'fraction'
+  | 'history'
+  | 'quest';
 
 const SUBJECTS = ['math', 'science', 'english', 'thai', 'social', 'aptitude'];
 export const CHALLENGE_QUESTION_COUNT = 10;
@@ -127,6 +131,10 @@ export const EXPANSION_BADGES: ExpansionBadgeDef[] = [
   { id: 'science_lab', label: 'นักวิทยาศาสตร์น้อย', desc: 'โหมดห้องทดลองวิทย์ตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'listening_ear', label: 'หูทองคำ', desc: 'โหมดฟังศัพท์ตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'spot_master', label: 'ตาดีจับจุดเปลี่ยน', desc: 'โหมดจับจุดเปลี่ยนตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'reading_master', label: 'นักอ่านจับใจความ', desc: 'โหมดอ่านจับใจความตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'fraction_master', label: 'เซียนเศษส่วนภาพ', desc: 'โหมดเศษส่วนภาพตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'history_master', label: 'นักเรียงประวัติศาสตร์', desc: 'โหมดเรียงเหตุการณ์ตอบถูกอย่างน้อย 6 ชุดในรอบเดียว', reward: 30 },
+  { id: 'quest_hero', label: 'ผู้พิชิตเควสต์', desc: 'ผ่านด่านเควสต์เนื้อเรื่องครบ 30 ด่าน', reward: 150 },
   { id: 'season-top10', label: 'ติด Top 10 ฤดูกาล', desc: 'จบฤดูกาลรายเดือนด้วยอันดับ 1-10', reward: 100 },
   { id: 'pretest-streak-7', label: 'ผ่าน Pretest 7 วันติด', desc: 'ผ่าน Daily Pretest ติดต่อกัน 7 วัน', reward: 100 },
   { id: 'correct-100', label: 'ตอบถูกครบ 100 ข้อ', desc: 'ตอบถูกสะสมครบ 100 ข้อจากทุกโหมดเซิร์ฟเวอร์', reward: 50 },
@@ -367,7 +375,9 @@ export function isModeWin(
   if (mode === 'tower') return (s.floorsCleared ?? 0) >= 10;
   if (mode === 'match') return (s.wavesCleared ?? 0) >= 2 || (s.pairsMatched ?? 0) >= 12;
   if (mode === 'mental' || mode === 'vocab') return (s.correct ?? 0) >= 10;
-  if (mode === 'map' || mode === 'sentence' || mode === 'science' || mode === 'listening' || mode === 'spot') return (s.correct ?? 0) >= 7;
+  if (mode === 'map' || mode === 'sentence' || mode === 'science' || mode === 'listening' || mode === 'spot' || mode === 'reading' || mode === 'fraction') return (s.correct ?? 0) >= 7;
+  if (mode === 'history') return (s.correct ?? 0) >= 6;
+  if (mode === 'quest') return (s.correct ?? 0) >= 4;
   if (mode === 'sequence') return (s.roundsCleared ?? s.floorsCleared ?? 0) >= 5;
   return false;
 }
@@ -389,7 +399,8 @@ export function computeEventPoints(input: GameEventInput): number {
     input.mode === 'pvp' || input.mode === 'ai' || input.mode === 'challenge' || input.mode === 'match' ||
     input.mode === 'mental' || input.mode === 'vocab' || input.mode === 'sequence' ||
     input.mode === 'map' || input.mode === 'sentence' ||
-    input.mode === 'science' || input.mode === 'listening' || input.mode === 'spot'
+    input.mode === 'science' || input.mode === 'listening' || input.mode === 'spot' ||
+    input.mode === 'reading' || input.mode === 'fraction' || input.mode === 'history' || input.mode === 'quest'
   ) {
     points = input.score ?? (input.correct ?? 0) * 100;
   } else if (input.mode === 'tower') {
@@ -552,6 +563,7 @@ interface BadgeStats {
   towerMaxFloors: number;
   matchPerfect: boolean;
   pretestStreak: number;
+  questCleared: number;
 }
 
 function parseJsonObj(raw: string | null): Record<string, unknown> {
@@ -760,6 +772,18 @@ function collectBadgeStats(db: DatabaseSync, uid: string): BadgeStats {
     );
   }
 
+  let questCleared = 0;
+  if (tableExists(db, 'game_quest_progress')) {
+    try {
+      const row = db.prepare('SELECT cleared_json FROM game_quest_progress WHERE uid = ?').get(uid) as { cleared_json: string } | undefined;
+      const arr = JSON.parse(row?.cleared_json ?? '[]');
+      if (Array.isArray(arr)) questCleared = new Set(arr).size;
+    } catch { questCleared = 0; }
+  }
+  if (tableExists(db, 'game_modes5_runs')) {
+    legacyCorrect += statNum(db, `SELECT COALESCE(SUM(correct),0) AS n FROM game_modes5_runs WHERE uid = ? AND status = 'finished' AND flagged < 3`, [uid]);
+  }
+
   return {
     winsByMode,
     pvpWins,
@@ -771,6 +795,7 @@ function collectBadgeStats(db: DatabaseSync, uid: string): BadgeStats {
     towerMaxFloors,
     matchPerfect,
     pretestStreak,
+    questCleared,
   };
 }
 
@@ -784,6 +809,10 @@ function earnedBadgeIds(stats: BadgeStats): Set<string> {
   if ((stats.winsByMode['science'] ?? 0) >= 1) earned.add('science_lab');
   if ((stats.winsByMode['listening'] ?? 0) >= 1) earned.add('listening_ear');
   if ((stats.winsByMode['spot'] ?? 0) >= 1) earned.add('spot_master');
+  if ((stats.winsByMode['reading'] ?? 0) >= 1) earned.add('reading_master');
+  if ((stats.winsByMode['fraction'] ?? 0) >= 1) earned.add('fraction_master');
+  if ((stats.winsByMode['history'] ?? 0) >= 1) earned.add('history_master');
+  if (stats.questCleared >= 30) earned.add('quest_hero');
   if (stats.pretestStreak >= 7) earned.add('pretest-streak-7');
   if (stats.totalCorrect >= 100) earned.add('correct-100');
   if (stats.totalCorrect >= 500) earned.add('correct-500');
