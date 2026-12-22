@@ -68,6 +68,11 @@ import type {
   QuestionQcResult,
 } from './academicQcValidator.ts';
 import { buildSanitizedStructuredPrompt } from '../src/lib/ruleAnswerGrader.ts';
+import {
+  applyQualityFix2026,
+  planEnglishRebalance,
+} from './questionBank/qualityFix2026.ts';
+import type { QualityRow } from './questionBank/qualityFix2026.ts';
 
 export type ExamTrackCategory = 'all' | 'pretest' | 'general' | 'gifted';
 
@@ -1368,6 +1373,61 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       }
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'V3_3_6_ILLUSTRATIONS_2026', nowIso);
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+      throw err;
+    }
+  }
+
+  // Idempotent v3.3.7 migration: question-bank quality batch (2026-12-22).
+  // English answer-position rebalance to 175/175/175/175 (choice text
+  // unchanged), curated distractor expansions for length bias (social 255 +
+  // severe non-social 110), true hint-leak rewrites. QC status untouched:
+  // REVIEW_REQUIRED items stay pending human review.
+  const v337QualityApplied = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_7_QBANK_QUALITY_2026'")
+    .get() as { key: string } | undefined;
+
+  if (!v337QualityApplied) {
+    const nowIso = new Date().toISOString();
+    const rows = db.prepare(`
+      SELECT id, subject, question_text, choices_json, correct_index, hint
+      FROM protected_questions WHERE active = 1
+    `).all() as unknown as Array<{
+      id: string; subject: string; question_text: string;
+      choices_json: string; correct_index: number; hint: string;
+    }>;
+    const qualityRows: QualityRow[] = [];
+    for (const row of rows) {
+      let choices: string[] = [];
+      try { choices = JSON.parse(row.choices_json) as string[]; } catch { continue; }
+      if (!Array.isArray(choices) || choices.length !== 4) continue;
+      qualityRows.push({
+        id: row.id,
+        subject: row.subject,
+        question: row.question_text,
+        choices: choices.map(String) as [string, string, string, string],
+        correctIndex: row.correct_index,
+        hint: row.hint || '',
+      });
+    }
+    const englishPlan = planEnglishRebalance(qualityRows);
+    const updateStmt = db.prepare(`
+      UPDATE protected_questions
+      SET choices_json = ?, correct_index = ?, hint = ?, updated_at = ?
+      WHERE id = ?
+    `);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of qualityRows) {
+        const res = applyQualityFix2026(row, englishPlan);
+        if (!res.changed) continue;
+        updateStmt.run(JSON.stringify(res.choices), res.correctIndex, res.hint, nowIso, row.id);
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_7_QBANK_QUALITY_2026', nowIso);
       db.exec('COMMIT');
       cachedQcReport = null;
     } catch (err) {
