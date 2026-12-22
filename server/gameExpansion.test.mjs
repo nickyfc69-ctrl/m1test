@@ -202,7 +202,7 @@ try {
   eq('exam1 claimable', mission('exam1').claimable, true);
   eq('modes3 claimable', mission('modes3').claimable, true);
   eq('correct25 claimable', mission('correct25').claimable, true);
-  check('badges shape', r.json.badges.length === 14 && r.json.badges.every((b) => 'earned' in b && 'reward' in b));
+  check('badges shape', r.json.badges.length === 17 && r.json.badges.every((b) => 'earned' in b && 'reward' in b));
   check('weekly shape', r.json.weekly.weekKey === '2026-12-21' && Array.isArray(r.json.weekly.top));
   check('challenges shape', Array.isArray(r.json.challenges));
 

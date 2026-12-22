@@ -62,8 +62,9 @@ for (const subject of ['math', 'science', 'english', 'thai', 'social', 'aptitude
   }
 }
 
-// Fake clock: 2026-12-20 12:00 Bangkok.
-let clock = Date.UTC(2026, 11, 20, 5, 0, 0);
+// Fake clock: Mon 2026-12-21 12:00 Bangkok (weekday, so the weekend
+// double-coins event stays off and exact-coin assertions hold).
+let clock = Date.UTC(2026, 11, 21, 5, 0, 0);
 const advance = (ms) => {
   clock += ms;
 };

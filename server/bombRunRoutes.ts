@@ -45,6 +45,7 @@ import {
   BOMB_COIN_DAILY_CAP,
   COIN_DAILY_CAP,
   XP_DAILY_CAP,
+  weekendCoinMultiplier,
 } from './economyRoutes.ts';
 
 export type BombRunDeps = PracticeGameDeps;
@@ -211,6 +212,8 @@ export interface BombRunSummary {
   xpRequested: number;
   eligible: boolean;
   rewardNoteTh: string;
+  /** Weekend event coin multiplier applied (1 or 2). */
+  weekendMultiplier: number;
   wallet: ReturnType<typeof walletDto>;
 }
 
@@ -301,6 +304,11 @@ function finishRun(
     tier = dim.tier;
   }
 
+  // Weekend event doubles coins BEFORE the bomb sub-cap clamp in the grant.
+  const weekendMultiplier = eligible ? weekendCoinMultiplier(db, now) : 1;
+  const coinsBeforeWeekend = requestedCoins;
+  if (weekendMultiplier > 1) requestedCoins *= weekendMultiplier;
+
   // Daily counters before the grant, to name the binding cap in the note.
   const dailyBefore = db
     .prepare(
@@ -339,6 +347,7 @@ function finishRun(
       baseCoins: base.coins,
       baseXp: base.xp,
       diminishing: tier,
+      weekendMultiplier,
       priorRewardedToday,
     },
   });
@@ -354,7 +363,10 @@ function finishRun(
         `รอบที่ ${runNumberToday} ของวันนี้ รางวัลลดลงครึ่งหนึ่ง (จาก ${base.coins} เหรียญ/${base.xp} XP)`
       );
     } else if (tier === 'floor') {
-      parts.push(`รอบที่ ${runNumberToday} ของวันนี้ รางวัลคงที่ ${requestedCoins} เหรียญ/${requestedXp} XP`);
+      parts.push(`รอบที่ ${runNumberToday} ของวันนี้ รางวัลคงที่ ${coinsBeforeWeekend} เหรียญ/${requestedXp} XP`);
+    }
+    if (weekendMultiplier > 1) {
+      parts.push('กิจกรรมสุดสัปดาห์ เหรียญ ×2 (ยังติดเพดานโหมดกู้ระเบิดและเพดานรวมต่อวัน)');
     }
     parts.push(`ได้รับ +${grant.grantedCoins} เหรียญ +${grant.grantedXp} XP`);
     if (grant.grantedCoins < requestedCoins) {
@@ -388,6 +400,7 @@ function finishRun(
     xpRequested: requestedXp,
     eligible,
     rewardNoteTh,
+    weekendMultiplier,
     wallet: grant.wallet,
   };
 

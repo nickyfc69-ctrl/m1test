@@ -28,6 +28,7 @@ import {
   ensureEconomyWallet,
   grantEconomyReward,
   walletDto,
+  weekendCoinMultiplier,
 } from './economyRoutes.ts';
 import { ARENA_MATCH_DECKS } from './arenaMatchDecks.ts';
 import { checkDailyPretestGate, dailyPretestBlockedBody } from './dailyPretest.ts';
@@ -911,6 +912,7 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
 
     let coinsRequested = 0;
     let xpRequested = 0;
+    let weekendMultiplier = 1;
     let coinsGranted = 0;
     let xpGranted = 0;
     let wallet: ReturnType<typeof walletDto>;
@@ -923,6 +925,9 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
       const diminished = applyArenaDiminishing(mode, computed.coins, computed.xp, priorRewardedRuns);
       coinsRequested = diminished.coins;
       xpRequested = diminished.xp;
+      // Weekend event doubles coins BEFORE the per-source daily cap clamp.
+      weekendMultiplier = weekendCoinMultiplier(db, now);
+      if (weekendMultiplier > 1) coinsRequested *= weekendMultiplier;
       // Per-source daily sub-cap (coins), clamped before the global-cap grant.
       const sourceRemaining = Math.max(0, rules.dailySourceCap - sourceCoinsToday);
       const sourceTrimmed = coinsRequested > sourceRemaining;
@@ -952,6 +957,7 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
           formulaCoins: computed.coins,
           formulaXp: computed.xp,
           runNumberToday: diminished.runNumber,
+          weekendMultiplier,
         },
         now,
         audit: logAudit,
@@ -963,6 +969,9 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
       wallet = grant.wallet;
 
       notes.push(`ได้รับ ${coinsGranted} เหรียญ + ${xpGranted} XP`);
+      if (weekendMultiplier > 1) {
+        notes.push('กิจกรรมสุดสัปดาห์ เหรียญ ×2 (ยังติดเพดานรายโหมดและเพดานรวมต่อวัน)');
+      }
       if (diminished.tier === 'half') {
         notes.push(
           `เป็นรอบที่ ${diminished.runNumber} ของโหมดนี้วันนี้ รางวัลลดลงครึ่งหนึ่ง (รอบ 4–6)`
@@ -1001,6 +1010,7 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
       xpRequested,
       eligible: computed.eligible,
       rewardNoteTh: notes.join(' · '),
+      weekendMultiplier,
       wallet,
     };
     const saved = saveRun(

@@ -9,7 +9,7 @@ import express from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import { registerBombRunRoutes, getBombFuseSec } from './bombRunRoutes.ts';
 import { registerPracticeGameRoutes, serveBombBatch } from './practiceGameRoutes.ts';
-import { ensureEconomySchema, grantEconomyReward, bangkokDateKey } from './economyRoutes.ts';
+import { ensureEconomySchema, grantEconomyReward, bangkokDateKey, setWeekendDoubleEnabled } from './economyRoutes.ts';
 
 let passed = 0;
 let failed = 0;
@@ -111,6 +111,9 @@ const deps = {
 };
 registerPracticeGameRoutes(router, deps);
 registerBombRunRoutes(router, deps);
+// Real clock: disable the weekend double-coins event so exact-coin
+// assertions hold even when the suite runs on Sat/Sun.
+setWeekendDoubleEnabled(db, false, 'test');
 app.use('/api', router);
 const server = app.listen(0);
 const port = server.address().port;

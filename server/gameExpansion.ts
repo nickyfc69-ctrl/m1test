@@ -31,6 +31,7 @@ import {
   grantEconomyReward,
   missionsDto,
   walletDto,
+  weekendCoinMultiplier,
   type EconomyAuditFn,
 } from './economyRoutes.ts';
 
@@ -74,7 +75,10 @@ export type GameMode =
   | 'match'
   | 'pretest'
   | 'exam'
-  | 'challenge';
+  | 'challenge'
+  | 'mental'
+  | 'sequence'
+  | 'vocab';
 
 const SUBJECTS = ['math', 'science', 'english', 'thai', 'social', 'aptitude'];
 export const CHALLENGE_QUESTION_COUNT = 10;
@@ -98,7 +102,8 @@ export interface ExpansionBadgeDef {
  * Win definitions (server stats only, flagged >= 3 runs never count):
  * boss = boss defeated, bomb = cleared a wave (defused >= 5),
  * blitz = correct >= 8, tower = floorsCleared >= 10,
- * match = wavesCleared >= 2 (pairs >= 12), pvp = won a human match.
+ * match = wavesCleared >= 2 (pairs >= 12), pvp = won a human match,
+ * mental/vocab = correct >= 10, sequence = roundsCleared >= 5.
  * Ids first-win / wins-10 / correct-100 reuse the pre-existing economy
  * badges so they are not duplicated.
  */
@@ -109,6 +114,9 @@ export const EXPANSION_BADGES: ExpansionBadgeDef[] = [
   { id: 'first-win-blitz', label: 'สายฟ้าครั้งแรก', desc: 'โหมดสายฟ้าตอบถูกอย่างน้อย 8 ข้อในรอบเดียว', reward: 30 },
   { id: 'first-win-tower', label: 'พิชิตหอคอยครั้งแรก', desc: 'ผ่านหอคอยอย่างน้อย 10 ชั้นในรอบเดียว', reward: 40 },
   { id: 'first-win-match', label: 'จับคู่สายฟ้าครั้งแรก', desc: 'จับคู่ผ่านอย่างน้อย 2 เวฟในรอบเดียว', reward: 30 },
+  { id: 'first-win-mental', label: 'คิดเลขไวครั้งแรก', desc: 'โหมดคิดเลขไวตอบถูกอย่างน้อย 10 ข้อในรอบเดียว', reward: 30 },
+  { id: 'first-win-sequence', label: 'ความจำลำดับครั้งแรก', desc: 'โหมดความจำลำดับจำถูกอย่างน้อย 5 รอบในรอบเดียว', reward: 30 },
+  { id: 'first-win-vocab', label: 'พิมพ์ศัพท์ครั้งแรก', desc: 'โหมดพิมพ์ศัพท์ตอบถูกอย่างน้อย 10 คำในรอบเดียว', reward: 30 },
   { id: 'pretest-streak-7', label: 'ผ่าน Pretest 7 วันติด', desc: 'ผ่าน Daily Pretest ติดต่อกัน 7 วัน', reward: 100 },
   { id: 'correct-100', label: 'ตอบถูกครบ 100 ข้อ', desc: 'ตอบถูกสะสมครบ 100 ข้อจากทุกโหมดเซิร์ฟเวอร์', reward: 50 },
   { id: 'correct-500', label: 'ตอบถูกครบ 500 ข้อ', desc: 'ตอบถูกสะสมครบ 500 ข้อจากทุกโหมดเซิร์ฟเวอร์', reward: 100 },
@@ -280,6 +288,8 @@ export interface GameEventInput {
   eligible?: boolean;
   perfect?: boolean;
   floorsCleared?: number;
+  /** Sequence rounds cleared (stored in the floors column). */
+  roundsCleared?: number;
   mismatches?: number;
   pairsMatched?: number;
   wavesCleared?: number;
@@ -294,12 +304,20 @@ export interface GameEventInput {
 /** Win thresholds for modes without an explicit victory flag. */
 export function isModeWin(
   mode: GameMode,
-  s: { correct?: number; floorsCleared?: number; pairsMatched?: number; wavesCleared?: number }
+  s: {
+    correct?: number;
+    floorsCleared?: number;
+    roundsCleared?: number;
+    pairsMatched?: number;
+    wavesCleared?: number;
+  }
 ): boolean {
   if (mode === 'bomb') return (s.wavesCleared ?? 0) >= 1;
   if (mode === 'blitz') return (s.correct ?? 0) >= 8;
   if (mode === 'tower') return (s.floorsCleared ?? 0) >= 10;
   if (mode === 'match') return (s.wavesCleared ?? 0) >= 2 || (s.pairsMatched ?? 0) >= 12;
+  if (mode === 'mental' || mode === 'vocab') return (s.correct ?? 0) >= 10;
+  if (mode === 'sequence') return (s.roundsCleared ?? s.floorsCleared ?? 0) >= 5;
   return false;
 }
 
@@ -307,14 +325,19 @@ export function isModeWin(
  * Normalized weekly points per event (capped), so modes with different
  * raw scales compete on one board: PvP/AI/challenge/match use their
  * server points; bomb/boss/blitz 100 per correct (+200 boss victory);
- * tower 100 per floor; pretest 50 per correct; exam accuracy x 1000.
+ * tower 100 per floor; pretest 50 per correct; exam accuracy x 1000;
+ * mental/vocab/sequence use their server score (100 per correct plus
+ * streak bonus; sequence 10 per recalled item).
  */
 export function computeEventPoints(input: GameEventInput): number {
   if (input.eligible === false) return 0;
   let points: number;
   if (input.scorePoints !== undefined) {
     points = input.scorePoints;
-  } else if (input.mode === 'pvp' || input.mode === 'ai' || input.mode === 'challenge' || input.mode === 'match') {
+  } else if (
+    input.mode === 'pvp' || input.mode === 'ai' || input.mode === 'challenge' || input.mode === 'match' ||
+    input.mode === 'mental' || input.mode === 'vocab' || input.mode === 'sequence'
+  ) {
     points = input.score ?? (input.correct ?? 0) * 100;
   } else if (input.mode === 'tower') {
     points = (input.floorsCleared ?? input.correct ?? 0) * 100;
@@ -347,6 +370,7 @@ export function recordGameEvent(
     isModeWin(input.mode, {
       correct,
       floorsCleared: input.floorsCleared,
+      roundsCleared: input.roundsCleared,
       pairsMatched: input.pairsMatched,
       wavesCleared: input.wavesCleared,
     });
@@ -369,7 +393,7 @@ export function recordGameEvent(
       win ? 1 : 0,
       input.eligible === false ? 0 : 1,
       input.perfect ? 1 : 0,
-      Math.max(0, Math.floor(input.floorsCleared ?? 0)),
+      Math.max(0, Math.floor(input.floorsCleared ?? input.roundsCleared ?? 0)),
       Math.max(0, Math.floor(input.mismatches ?? 0)),
       Math.max(0, Math.floor(input.pairsMatched ?? 0)),
       Math.max(0, Math.floor(input.wavesCleared ?? 0)),
@@ -585,6 +609,14 @@ function collectBadgeStats(db: DatabaseSync, uid: string): BadgeStats {
       [uid]
     );
   }
+  if (tableExists(db, 'game_modes2_runs')) {
+    legacyCorrect += statNum(
+      db,
+      `SELECT COALESCE(SUM(correct),0) AS n FROM game_modes2_runs
+       WHERE uid = ? AND status = 'finished' AND flagged < 3`,
+      [uid]
+    );
+  }
 
   return {
     winsByMode,
@@ -604,7 +636,7 @@ function earnedBadgeIds(stats: BadgeStats): Set<string> {
   const earned = new Set<string>();
   if (stats.pvpWins >= 1) earned.add('first-win');
   if (stats.pvpWins >= 10) earned.add('wins-10');
-  for (const mode of ['bomb', 'boss', 'blitz', 'tower', 'match']) {
+  for (const mode of ['bomb', 'boss', 'blitz', 'tower', 'match', 'mental', 'sequence', 'vocab']) {
     if ((stats.winsByMode[mode] ?? 0) >= 1) earned.add(`first-win-${mode}`);
   }
   if (stats.pretestStreak >= 7) earned.add('pretest-streak-7');
@@ -1100,7 +1132,10 @@ function grantChallengeReward(
 ): number {
   if (attempt.reward_granted !== null) return attempt.reward_granted;
   const eligible = attempt.flagged < 3 && attempt.status === 'finished';
-  const coins = !eligible ? 0 : outcome === 'win' ? 60 : outcome === 'draw' ? 35 : 20;
+  // Weekend event doubles challenge coins (global daily cap still binds).
+  const weekendMultiplier = eligible ? weekendCoinMultiplier(db, now) : 1;
+  const coins =
+    (!eligible ? 0 : outcome === 'win' ? 60 : outcome === 'draw' ? 35 : 20) * weekendMultiplier;
   const xp = !eligible ? 0 : outcome === 'win' ? 40 : outcome === 'draw' ? 30 : 20;
   const grant = grantEconomyReward(db, {
     uid: attempt.uid,
@@ -1112,7 +1147,7 @@ function grantChallengeReward(
     audit: opts.audit,
     actorRole: opts.actorRole,
     ipAddress: opts.ipAddress,
-    meta: { code: ch.code, outcome, score: attempt.score, correct: attempt.correct, eligible: eligible ? 1 : 0 },
+    meta: { code: ch.code, outcome, score: attempt.score, correct: attempt.correct, eligible: eligible ? 1 : 0, weekendMultiplier },
   });
   db.prepare('UPDATE challenge_attempts SET reward_granted = ? WHERE code = ? AND uid = ?').run(
     grant.grantedCoins,

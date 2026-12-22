@@ -16,6 +16,7 @@ import {
   applyDailyCap,
   getEconomyLevelInfo,
   bangkokDateKey,
+  setWeekendDoubleEnabled,
 } from './economyRoutes.ts';
 
 let passed = 0;
@@ -67,6 +68,9 @@ db.exec(`
 `);
 
 const audits = [];
+// Real clock: disable the weekend double-coins event so exact-coin
+// PvP/AI assertions hold even when the suite runs on Sat/Sun.
+setWeekendDoubleEnabled(db, false, 'test');
 const app = express();
 app.use(express.json());
 const router = express.Router();

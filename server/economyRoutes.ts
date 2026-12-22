@@ -157,7 +157,7 @@ export const DAILY_MISSIONS: Array<{
   { id: 'play1', label: 'เล่นแมตช์หรือโหมดใดก็ได้ 1 รอบ', metric: 'matches', target: 1, reward: 30 },
   { id: 'correct10', label: 'ตอบถูก 10 ข้อวันนี้', metric: 'correct', target: 10, reward: 50 },
   { id: 'play3', label: 'เล่นแมตช์หรือโหมดใดก็ได้ 3 รอบ', metric: 'matches', target: 3, reward: 60 },
-  { id: 'solo1', label: 'เล่นโหมดเดี่ยว (กู้ระเบิด/บอส/สายฟ้า/หอคอย/จับคู่) 1 รอบ', metric: 'soloRuns', target: 1, reward: 30 },
+  { id: 'solo1', label: 'เล่นโหมดเดี่ยว (กู้ระเบิด/บอส/สายฟ้า/หอคอย/จับคู่/คิดเลขไว/ความจำลำดับ/พิมพ์ศัพท์) 1 รอบ', metric: 'soloRuns', target: 1, reward: 30 },
   { id: 'pretest1', label: 'ผ่าน Daily Pretest วันนี้', metric: 'pretestPass', target: 1, reward: 40 },
   { id: 'exam1', label: 'ส่งข้อสอบ 1 ชุดวันนี้', metric: 'examSubmits', target: 1, reward: 40 },
   { id: 'modes3', label: 'เล่นครบ 3 โหมดต่างกันวันนี้', metric: 'distinctModes', target: 3, reward: 60 },
@@ -290,6 +290,73 @@ export function applySameOpponentDiminishing(
   return { coins: 10, xp: Math.floor(xp / 2), tier: 'floor' };
 }
 
+/* ============================ weekend double-coins event ============================ */
+
+export interface WeekendEvent {
+  /** Admin toggle (default on). */
+  enabled: boolean;
+  /** Today (Asia/Bangkok) is Saturday or Sunday. */
+  isWeekend: boolean;
+  /** enabled && isWeekend: the multiplier currently applies. */
+  active: boolean;
+  /** 2 while active, otherwise 1. */
+  multiplier: number;
+}
+
+/** Saturday/Sunday in Asia/Bangkok for a timestamp. */
+export function isBangkokWeekend(now: number = Date.now()): boolean {
+  const [y, m, d] = bangkokDateKey(now).split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0=Sun, 6=Sat
+  return dow === 0 || dow === 6;
+}
+
+/**
+ * Weekend event state. The toggle lives in game_event_settings (single
+ * row, default enabled when no row/table yet). Game reward paths multiply
+ * COINS by `multiplier` after diminishing returns and BEFORE per-mode /
+ * per-source daily caps, so the caps (and the global 600/900) still bind.
+ * Missions, badges, weekly claims, exam/pretest rewards and the chest
+ * never multiply.
+ */
+export function getWeekendEvent(db: DatabaseSync, now: number = Date.now()): WeekendEvent {
+  let enabled = true;
+  try {
+    if (tableExists(db, 'game_event_settings')) {
+      const row = db
+        .prepare('SELECT weekend_double_enabled FROM game_event_settings WHERE id = 1')
+        .get() as unknown as { weekend_double_enabled: number } | undefined;
+      if (row) enabled = Number(row.weekend_double_enabled) !== 0;
+    }
+  } catch {
+    /* partial test DB: default enabled */
+  }
+  const isWeekend = isBangkokWeekend(now);
+  const active = enabled && isWeekend;
+  return { enabled, isWeekend, active, multiplier: active ? 2 : 1 };
+}
+
+/** Admin toggle for the weekend event; returns the resulting state. */
+export function setWeekendDoubleEnabled(
+  db: DatabaseSync,
+  enabled: boolean,
+  by: string | null,
+  now: number = Date.now()
+): WeekendEvent {
+  ensureEconomySchema(db);
+  db.prepare(
+    `INSERT INTO game_event_settings (id, weekend_double_enabled, updated_at, updated_by)
+     VALUES (1, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET weekend_double_enabled = excluded.weekend_double_enabled,
+       updated_at = excluded.updated_at, updated_by = excluded.updated_by`
+  ).run(enabled ? 1 : 0, now, by);
+  return getWeekendEvent(db, now);
+}
+
+/** Coin multiplier for game rewards right now (2 on an active weekend). */
+export function weekendCoinMultiplier(db: DatabaseSync, now: number = Date.now()): number {
+  return getWeekendEvent(db, now).multiplier;
+}
+
 /* ============================ schema ============================ */
 
 export const INFLATION_CLAMP_COIN_CAP = 1000;
@@ -384,6 +451,12 @@ export function ensureEconomySchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_economy_ledger_uid_ts ON economy_ledger(uid, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_economy_ledger_uid_date_source ON economy_ledger(uid, date_key, source);
+    CREATE TABLE IF NOT EXISTS game_event_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      weekend_double_enabled INTEGER NOT NULL DEFAULT 1,
+      updated_at INTEGER NOT NULL DEFAULT 0,
+      updated_by TEXT
+    );
   `);
   // Migration for databases created before the bomb-run sub-cap existed.
   const dailyCols = db.prepare('PRAGMA table_info(economy_daily)').all() as unknown as Array<{
@@ -833,7 +906,9 @@ export interface MissionProgress {
  * Mission progress for one Bangkok day, derived ONLY from server tables:
  * finished PvP/AI matches (>= 5 server answers, did not leave), finished
  * single-player arena runs (boss/blitz/tower/match, >= 4 answered/attempts,
- * flagged < 3) and bomb runs (>= 5 attempted, flagged < 3), finished friend
+ * flagged < 3), bomb runs (>= 5 attempted, flagged < 3) and modes2 runs
+ * (mental/sequence/vocab, >= 4 answered or sequence >= 2 rounds cleared,
+ * flagged < 3), finished friend
  * challenges, today's Daily Pretest pass and completed exam submits
  * (>= 5 questions). `matches` is the total of all of those activities;
  * `correct` sums server-graded correct answers across the same sources.
@@ -930,6 +1005,37 @@ export function missionProgress(
          AND finished_at >= ? AND finished_at < ?`,
       [uid, startMs, endMs]
     );
+  }
+
+  // Modes2 solo runs (mental/sequence/vocab, server/gameModes2.ts). Queried
+  // by table name with a tableExists guard: economyRoutes must not import
+  // gameModes2 (it imports economyRoutes). A finished run counts when it
+  // answered >= 4 (sequence: or cleared >= 2 rounds) and flagged < 3.
+  if (tableExists(db, 'game_modes2_runs')) {
+    try {
+      const rows = db
+        .prepare(
+          `SELECT mode, COUNT(*) AS runs, COALESCE(SUM(correct), 0) AS correct_sum
+           FROM game_modes2_runs
+           WHERE uid = ? AND status = 'finished' AND flagged < 3
+             AND finished_at >= ? AND finished_at < ?
+             AND (answered >= 4 OR (mode = 'sequence' AND rounds_cleared >= 2))
+           GROUP BY mode`
+        )
+        .all(uid, startMs, endMs) as unknown as Array<{
+        mode: string;
+        runs: number;
+        correct_sum: number;
+      }>;
+      for (const row of rows) {
+        const runs = Math.max(0, Math.floor(Number(row.runs) || 0));
+        if (runs <= 0) continue;
+        soloRuns += runs;
+        matches += runs;
+        modes.add(row.mode);
+        correct += Math.max(0, Math.floor(Number(row.correct_sum) || 0));
+      }
+    } catch { /* optional table shape differs: contributes zero */ }
   }
 
   if (tableExists(db, 'challenge_attempts')) {
@@ -1160,6 +1266,11 @@ export function awardPvpMatchRewards(
       }
     }
 
+    // Weekend event: double coins after diminishing; the AI sub-cap and
+    // the global daily caps still clamp inside grantEconomyReward.
+    const weekendMultiplier = eligible ? weekendCoinMultiplier(db, match.finishedAt) : 1;
+    if (weekendMultiplier > 1) coins *= weekendMultiplier;
+
     const grant = grantEconomyReward(db, {
       uid: player.uid,
       coins,
@@ -1183,6 +1294,7 @@ export function awardPvpMatchRewards(
         botLevel: match.botLevel,
         opponentUid,
         diminishing,
+        weekendMultiplier,
       },
     });
     results.push({

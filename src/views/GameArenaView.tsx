@@ -117,6 +117,7 @@ import { TournamentMode } from '../components/game/TournamentMode';
 import { AiBossDuel } from '../components/game/AiBossDuel';
 import { ShopPanel } from '../components/game/ShopPanel';
 import { GameExpansionPanel } from '../components/game/GameExpansionPanel';
+import { GameModes2Panel, WeekendEventBanner } from '../components/game/GameModes2Panel';
 import { getEquippedAvatar } from '../lib/gameShop';
 import {
   ECONOMY_OFFLINE_MESSAGE,
@@ -152,7 +153,7 @@ type ArenaPhase =
   | 'AI_BOSS_DUEL'
   | 'GAME_SHOP'
   | 'SUMMARY';
-type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'game_shop' | 'history' | 'expansion';
+type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'game_shop' | 'history' | 'expansion' | 'modes2';
 
 interface GameArenaViewProps {
   userId: string;
@@ -2762,6 +2763,8 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
         </div>
       </div>
 
+      <WeekendEventBanner />
+
       {/* Segmented Interactive Tab Bar */}
       <div className="flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1">
         {(
@@ -2783,6 +2786,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             { key: 'pet_shop', label: 'ร้านค้าคู่หู', icon: ShoppingBag },
             { key: 'game_shop', label: 'ร้านค้า & ภารกิจรายวัน', icon: Gift },
             { key: 'expansion', label: 'ภารกิจ & ท้าทายเพื่อน', icon: Trophy },
+            { key: 'modes2', label: 'โหมดใหม่ & ลีกห้องเรียน', icon: Sparkles },
             { key: 'history', label: 'ประวัติเกม', icon: History },
           ] as const
         ).map((tab) => {
@@ -3566,6 +3570,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       {/* TAB: GAME EXPANSION — missions / badges / weekly / friend challenges */}
       {hubTab === 'expansion' && (
         <GameExpansionPanel
+          userId={userId}
+          studentName={studentName}
+          onCoinsChanged={() => void refreshEconomy()}
+        />
+      )}
+
+      {/* TAB: NEW GAME MODES + CLASSROOM LEAGUE */}
+      {hubTab === 'modes2' && (
+        <GameModes2Panel
           userId={userId}
           studentName={studentName}
           onCoinsChanged={() => void refreshEconomy()}
