@@ -228,15 +228,24 @@ export function spotGridSizeFor(index: number): number {
   return 5;
 }
 
-/** Memorize time shrinks as rounds progress (difficulty ramp). */
+/**
+ * Memorize time is generous and grows with grid size so children can
+ * actually scan every cell: 3x3 = 6s, 4x4 = 9s, 5x5 = 12s.
+ * (Previously 4.5s shrinking to 2s — players reported ไม่เห็นเปลี่ยน.)
+ */
 export function spotShowMsFor(index: number): number {
-  return Math.max(2000, 4500 - index * 250);
+  const gridSize = spotGridSizeFor(index);
+  if (gridSize <= 3) return 6000;
+  if (gridSize === 4) return 9000;
+  return 12000;
 }
 
 /**
  * Build one spot round: gridA to memorize, gridB identical except exactly
- * one cell changes shape or color. All shape/color combos in a grid are
- * unique so the changed cell is unambiguous.
+ * one cell changes BOTH shape and color, so the change is unmistakably
+ * visible (shape-only or color-only changes were too subtle / could look
+ * identical). All shape/color combos in a grid are unique so the changed
+ * cell is unambiguous.
  */
 export function buildSpotRound(index: number, rng: Rng = Math.random): SpotRound {
   const gridSize = spotGridSizeFor(index);
@@ -249,20 +258,23 @@ export function buildSpotRound(index: number, rng: Rng = Math.random): SpotRound
   const changedIdx = Math.floor(rng() * cellCount);
   const original = gridA[changedIdx];
   const usedCombos = new Set(gridA.map((c) => `${c.shape}/${c.color}`));
-  const changeShape = rng() < 0.5;
   let replacement = original;
   for (let attempt = 0; attempt < 50; attempt++) {
-    const candidate = changeShape
-      ? { shape: SPOT_SHAPES[Math.floor(rng() * SPOT_SHAPES.length)], color: original.color }
-      : { shape: original.shape, color: SPOT_COLORS[Math.floor(rng() * SPOT_COLORS.length)] };
-    if (candidate.shape === original.shape && candidate.color === original.color) continue;
+    const candidate = {
+      shape: SPOT_SHAPES[Math.floor(rng() * SPOT_SHAPES.length)],
+      color: SPOT_COLORS[Math.floor(rng() * SPOT_COLORS.length)],
+    };
+    // BOTH must differ so the changed cell can never look the same.
+    if (candidate.shape === original.shape || candidate.color === original.color) continue;
     if (usedCombos.has(`${candidate.shape}/${candidate.color}`)) continue;
     replacement = { id: original.id, ...candidate };
     break;
   }
   if (replacement === original) {
-    // Deterministic fallback (practically unreachable): flip to first free combo.
-    const free = combos.find((c) => !usedCombos.has(`${c.shape}/${c.color}`)) ?? combos[0];
+    // Deterministic fallback: first free combo differing in both shape+color.
+    const free = combos.find(
+      (c) => !usedCombos.has(`${c.shape}/${c.color}`) && c.shape !== original.shape && c.color !== original.color
+    ) ?? combos.find((c) => !usedCombos.has(`${c.shape}/${c.color}`)) ?? combos[0];
     replacement = { id: original.id, ...free };
   }
   const gridB = gridA.map((c, i) => (i === changedIdx ? replacement : c));
@@ -994,6 +1006,9 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
     let correct = false;
     let correctAnswerTh = '';
     let explanationTh = '';
+    // Spot only: before/after grids returned AFTER answering so the UI can
+    // show exactly what changed. Never included in a prompt (no leak).
+    let spotReveal: Record<string, unknown> | undefined;
     if (mode === 'science') {
       const choice = Number(body.choiceIndex);
       const choices = (state.current.choices as string[]) ?? [];
@@ -1023,13 +1038,22 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
       explanationTh = `คำว่า "${word}" แปลว่า ${meaningTh}`;
     } else {
       const cellId = String(body.cellId ?? '');
+      const gridA = (state.current.gridA as SpotCell[]) ?? [];
       const gridB = (state.current.gridB as SpotCell[]) ?? [];
-      if (!gridB.some((c) => c.id === cellId)) {
+      // Timeout with no tap is a valid wrong answer, not a 400.
+      if (!timeout && !gridB.some((c) => c.id === cellId)) {
         return fail(res, 400, 'ช่องที่เลือกไม่ถูกต้อง', 'INVALID_CELL');
       }
-      correct = cellId === String(state.current.changedCellId ?? '');
+      correct = !timeout && cellId === String(state.current.changedCellId ?? '');
       correctAnswerTh = String(state.current.changeDescTh ?? '');
       explanationTh = String(state.current.changeDescTh ?? '');
+      spotReveal = {
+        gridSize: Number(state.current.gridSize ?? 3),
+        beforeGrid: gridA,
+        afterGrid: gridB,
+        changedCellId: String(state.current.changedCellId ?? ''),
+        selectedCellId: gridB.some((c) => c.id === cellId) ? cellId : null,
+      };
     }
     if (timeout || flagged) correct = false;
 
@@ -1053,6 +1077,7 @@ export function registerGameModes4Routes(router: Router, deps: GameModes4Deps): 
       ok: true, correct, flagged, timeout, points, score: state.score,
       streak: state.streak, correctCount: state.correct, answered: state.answered,
       lives: state.lives, correctAnswerTh, explanationTh,
+      ...(spotReveal ? { spotReveal } : {}),
     };
     const finishedAll = state.answered >= MODES4_ROUNDS || (mode === 'spot' && state.lives <= 0);
     if (finishedAll) {

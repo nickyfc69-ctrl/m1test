@@ -60,8 +60,21 @@ const CHOICE_LABELS = ['ก', 'ข', 'ค', 'ง', 'จ', 'ฉ'];
 
 // ===== spot shapes (SVG, no emoji) =====
 
+// Vivid, mutually distinct fills. CSS named colors were too close
+// (pink/red, teal/green/blue) and made changes hard to see.
+const SPOT_COLOR_HEX: Record<string, string> = {
+  red: '#ef4444',
+  blue: '#2563eb',
+  green: '#22c55e',
+  yellow: '#facc15',
+  purple: '#a855f7',
+  orange: '#f97316',
+  pink: '#ec4899',
+  teal: '#14b8a6',
+};
+
 function ShapeSvg({ shape, color }: { shape: string; color: string }) {
-  const fill = color || '#38bdf8';
+  const fill = SPOT_COLOR_HEX[color] ?? color ?? '#38bdf8';
   const common = { fill, stroke: 'rgba(255,255,255,0.35)', strokeWidth: 2 };
   return (
     <svg viewBox="0 0 100 100" className="h-full w-full" aria-hidden="true" focusable="false">
@@ -79,6 +92,15 @@ function ShapeSvg({ shape, color }: { shape: string; color: string }) {
       ) : shape === 'heart' ? (
         <path
           d="M50 86 C20 62 10 44 10 30 C10 16 20 8 32 8 C42 8 48 14 50 20 C52 14 58 8 68 8 C80 8 90 16 90 30 C90 44 80 62 50 86 Z"
+          {...common}
+        />
+      ) : shape === 'hexagon' ? (
+        <polygon points="50,8 86,29 86,71 50,92 14,71 14,29" {...common} />
+      ) : shape === 'cross' ? (
+        // กากบาท must render as a plus/cross — previously it fell through
+        // to the circle default, so cross->circle changes were invisible.
+        <polygon
+          points="38,10 62,10 62,38 90,38 90,62 62,62 62,90 38,90 38,62 10,62 10,38 38,38"
           {...common}
         />
       ) : (
@@ -117,6 +139,50 @@ function spotDifficultyLabel(cols: number): string {
   return 'ยาก';
 }
 
+/** Static before/after grid for the post-answer reveal. */
+function SpotRevealGrid({
+  title,
+  grid,
+  cols,
+  changedCellId,
+  selectedCellId,
+}: {
+  title: string;
+  grid: SpotCell[];
+  cols: number;
+  changedCellId: string;
+  selectedCellId: string | null;
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <p className="mb-2 text-center text-sm font-bold">{title}</p>
+      <div
+        className="mx-auto grid gap-1.5"
+        style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`, maxWidth: `${cols * 64}px` }}
+      >
+        {grid.map((cell) => {
+          const isChanged = cell.id === changedCellId;
+          const isWrongPick = selectedCellId !== null && cell.id === selectedCellId && !isChanged;
+          return (
+            <div
+              key={cell.id}
+              className={`aspect-square rounded-lg border bg-slate-800/80 p-1.5 ${
+                isChanged
+                  ? 'animate-pulse border-amber-300 ring-4 ring-amber-400'
+                  : isWrongPick
+                    ? 'border-rose-400 ring-4 ring-rose-500/70'
+                    : 'border-slate-700'
+              }`}
+            >
+              <ShapeSvg shape={cell.shape} color={cell.color} />
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 // ===== main panel =====
 
 export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
@@ -128,6 +194,8 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
   const [prompt, setPrompt] = useState<Modes4Prompt | null>(null);
   const [timeLeft, setTimeLeft] = useState(0);
   const [memorizeLeftMs, setMemorizeLeftMs] = useState<number | null>(null);
+  // 600ms blank flash between memorize and find so the swap is unmistakable.
+  const [spotTransition, setSpotTransition] = useState(false);
   const [feedback, setFeedback] = useState<Modes4AnswerResult | null>(null);
   const [summary, setSummary] = useState<Modes4Summary | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -147,6 +215,7 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
 
   const answerTimerRef = useRef<number | null>(null);
   const memorizeTimerRef = useRef<number | null>(null);
+  const spotTransitionTimerRef = useRef<number | null>(null);
   const graceTimerRef = useRef<number | null>(null);
   const timeLeftRef = useRef(0);
   const answeringRef = useRef(false);
@@ -166,9 +235,11 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
     if (answerTimerRef.current !== null) window.clearInterval(answerTimerRef.current);
     if (memorizeTimerRef.current !== null) window.clearInterval(memorizeTimerRef.current);
     if (graceTimerRef.current !== null) window.clearTimeout(graceTimerRef.current);
+    if (spotTransitionTimerRef.current !== null) window.clearTimeout(spotTransitionTimerRef.current);
     answerTimerRef.current = null;
     memorizeTimerRef.current = null;
     graceTimerRef.current = null;
+    spotTransitionTimerRef.current = null;
   }, []);
 
   useEffect(() => () => {
@@ -222,7 +293,15 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
       if (left <= 0) {
         if (memorizeTimerRef.current !== null) window.clearInterval(memorizeTimerRef.current);
         memorizeTimerRef.current = null;
-        void advanceSpotRef.current();
+        // Blank flash first: hide the grid for 600ms with a clear label,
+        // then ask the server for the changed grid. Server memorize time
+        // has already elapsed, so advance will not hit TOO_EARLY.
+        setSpotTransition(true);
+        playClickSound();
+        spotTransitionTimerRef.current = window.setTimeout(() => {
+          spotTransitionTimerRef.current = null;
+          void advanceSpotRef.current();
+        }, 600);
       }
     }, 50);
   }, []);
@@ -232,6 +311,7 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
     stopEnglishSpeech();
     setSpeaking(false);
     setPrompt(p);
+    setSpotTransition(false);
     setFeedback(null);
     setSubmitting(false);
     setAnswerError(null);
@@ -291,6 +371,7 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
       playClickSound();
       showPrompt(res.prompt);
     } catch (err) {
+      setSpotTransition(false);
       setAdvanceError(err instanceof Error ? err.message : 'ไปขั้นค้นหาไม่สำเร็จ');
     } finally {
       advancingRef.current = false;
@@ -619,9 +700,11 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="font-semibold">
-                  {spot.phase === 'memorize'
-                    ? '👀 จำภาพทั้งหมดให้ดี!'
-                    : '🎯 แตะช่องที่เปลี่ยนไปจากภาพที่จำไว้'}
+                  {spotTransition
+                    ? '✨ ภาพเปลี่ยนแล้ว!'
+                    : spot.phase === 'memorize'
+                      ? '👀 จำภาพนี้ให้ดี!'
+                      : '🎯 ภาพเปลี่ยนแล้ว แตะช่องที่เปลี่ยนไปจากภาพที่จำไว้'}
                 </p>
                 <span className="rounded-full bg-slate-800 px-3 py-1 text-xs font-semibold text-slate-200">
                   ระดับ{spotDifficultyLabel(cols)} · ตาราง {cols}×{Math.ceil(spot.grid.length / cols)}
@@ -637,8 +720,8 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
                       }}
                     />
                   </div>
-                  <p className="mt-1 text-center text-sm text-amber-200">
-                    เหลือเวลาจำ {((memorizeLeftMs ?? 0) / 1000).toFixed(1)} วินาที
+                  <p className="mt-1 text-center text-base font-bold text-amber-200">
+                    ⏳ เหลือเวลาจำ {Math.ceil((memorizeLeftMs ?? 0) / 1000)} วินาที
                   </p>
                 </div>
               )}
@@ -653,6 +736,20 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
                   </button>
                 </div>
               )}
+              {spotTransition ? (
+                <div
+                  className="mx-auto mt-4 flex aspect-square w-full items-center justify-center rounded-2xl border border-amber-400/50 bg-slate-950 text-center"
+                  style={{ maxWidth: `${cols * 92}px` }}
+                  role="status"
+                >
+                  <div>
+                    <p className="text-4xl">✨</p>
+                    <p className="mt-2 px-4 font-bold text-amber-200">
+                      ภาพเปลี่ยนแล้ว แตะช่องที่เปลี่ยน
+                    </p>
+                  </div>
+                </div>
+              ) : (
               <div
                 className="mx-auto mt-4 grid gap-2"
                 style={{
@@ -677,6 +774,7 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
                   </button>
                 ))}
               </div>
+              )}
             </div>
           )}
 
@@ -724,6 +822,33 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
               )}
               {feedback.explanationTh && (
                 <p className="mt-1 text-sm leading-relaxed">💡 {feedback.explanationTh}</p>
+              )}
+              {mode === 'spot' && feedback.spotReveal && (
+                <div className="mt-3 rounded-xl bg-slate-900/70 p-3">
+                  <p className="mb-2 text-center text-sm font-semibold">
+                    เทียบภาพก่อน–หลัง ช่องวงสีเหลืองคือช่องที่เปลี่ยน
+                    {feedback.spotReveal.selectedCellId &&
+                      feedback.spotReveal.selectedCellId !== feedback.spotReveal.changedCellId &&
+                      ' · ช่องวงสีแดงคือช่องที่แตะ'}
+                  </p>
+                  <div className="flex items-start gap-3">
+                    <SpotRevealGrid
+                      title="🖼️ ก่อนเปลี่ยน"
+                      grid={feedback.spotReveal.beforeGrid}
+                      cols={spotColumns(feedback.spotReveal.beforeGrid, feedback.spotReveal.gridSize)}
+                      changedCellId={feedback.spotReveal.changedCellId}
+                      selectedCellId={feedback.spotReveal.selectedCellId}
+                    />
+                    <div className="pt-10 text-2xl" aria-hidden="true">➡️</div>
+                    <SpotRevealGrid
+                      title="✨ หลังเปลี่ยน"
+                      grid={feedback.spotReveal.afterGrid}
+                      cols={spotColumns(feedback.spotReveal.afterGrid, feedback.spotReveal.gridSize)}
+                      changedCellId={feedback.spotReveal.changedCellId}
+                      selectedCellId={feedback.spotReveal.selectedCellId}
+                    />
+                  </div>
+                </div>
               )}
               {mode === 'spot' && (
                 <p className="mt-1 text-sm">ชีวิตเหลือ {feedback.lives}</p>
@@ -796,7 +921,7 @@ export const GameModes4Panel: React.FC<Props> = ({ onCoinsChanged }) => {
             <div className="flex h-24 items-center justify-center text-6xl">👁️</div>
             <h4 className="mt-2 text-base font-bold">จับผิดภาพจำ</h4>
             <p className="mt-1 text-sm text-slate-300">
-              จำตารางรูปทรงและสีในช่วงเวลาสั้น ๆ แล้วแตะช่องที่เปลี่ยนไป
+              จำตารางรูปทรงและสี 6–12 วินาที แล้วแตะช่องที่เปลี่ยนไป
               ตอบผิดเสียชีวิต ระวังให้ดี!
             </p>
             <button

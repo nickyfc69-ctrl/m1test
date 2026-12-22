@@ -72,6 +72,15 @@ export interface Modes4Summary {
   [key: string]: unknown;
 }
 
+/** Spot only, returned after answering: show before vs after grids. */
+export interface SpotRevealData {
+  gridSize: number;
+  beforeGrid: SpotCell[];
+  afterGrid: SpotCell[];
+  changedCellId: string;
+  selectedCellId: string | null;
+}
+
 export interface Modes4AnswerResult {
   correct: boolean;
   flagged: boolean;
@@ -85,6 +94,7 @@ export interface Modes4AnswerResult {
   correctAnswerTh: string;
   explanationTh: string;
   finished: boolean;
+  spotReveal?: SpotRevealData;
   nextPrompt?: Modes4Prompt;
   summary?: Modes4Summary;
 }

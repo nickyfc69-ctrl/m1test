@@ -184,11 +184,14 @@ eq('listening meanings unique', new Set(pool.map((w) => w.meaningTh)).size, pool
 eq('normalizeSpelling', normalizeSpelling('  Ice   Cream '), 'ice cream');
 
 eq('spot size ramp', [0, 2, 3, 5, 6, 9].map(spotGridSizeFor).join(','), '3,3,4,4,5,5');
-check('spot showMs shrinks', spotShowMsFor(0) > spotShowMsFor(9) && spotShowMsFor(9) >= 2000);
+eq('spot showMs generous 6s/9s/12s by grid', [0, 3, 6].map(spotShowMsFor).join(','), '6000,9000,12000');
+check('spot showMs round1 at least 6s', spotShowMsFor(0) >= 6000);
 {
   const rng = mulberry32(3);
   let allOk = true;
-  for (let i = 0; i < 10; i++) {
+  let visiblyDifferent = true;
+  for (let round = 0; round < 200; round++) {
+    const i = round % 10;
     const r = buildSpotRound(i, rng);
     const diffs = r.gridA.filter((c, j) => c.shape !== r.gridB[j].shape || c.color !== r.gridB[j].color);
     const combos = new Set(r.gridA.map((c) => `${c.shape}/${c.color}`));
@@ -196,8 +199,15 @@ check('spot showMs shrinks', spotShowMsFor(0) > spotShowMsFor(9) && spotShowMsFo
     if (r.gridA.length !== r.gridSize * r.gridSize) allOk = false;
     if (combos.size !== r.gridA.length) allOk = false;
     if (r.gridA.some((c) => !c.id || !c.shape || !c.color)) allOk = false;
+    // Changed cell must differ in BOTH shape and color (never same-looking).
+    const before = r.gridA.find((c) => c.id === r.changedCellId);
+    const after = r.gridB.find((c) => c.id === r.changedCellId);
+    if (!before || !after || before.shape === after.shape || before.color === after.color) {
+      visiblyDifferent = false;
+    }
   }
   check('spot grids: exactly one cell changes, unique combos, sizes ramp', allOk);
+  check('spot changed cell differs in both shape and color (200 rounds)', visiblyDifferent);
 }
 
 {
@@ -406,6 +416,18 @@ console.log('spot run');
   eq('spot wrong answer', wrong.data.correct, false);
   eq('spot lives 3 -> 2', wrong.data.lives, 2);
   check('spot explanation describes change', wrong.data.explanationTh.length > 0);
+  check('spot answer reveals before/after grids',
+    wrong.data.spotReveal?.beforeGrid?.length === 9 &&
+    wrong.data.spotReveal?.afterGrid?.length === 9 &&
+    wrong.data.spotReveal?.changedCellId === state.current.changedCellId &&
+    wrong.data.spotReveal?.selectedCellId === wrongCell.id);
+  check('spot reveal before grid equals memorized grid',
+    JSON.stringify(wrong.data.spotReveal.beforeGrid) === JSON.stringify(p.spot.grid));
+  check('spot reveal changed cell differs shape+color', (() => {
+    const b = wrong.data.spotReveal.beforeGrid.find((c) => c.id === wrong.data.spotReveal.changedCellId);
+    const a = wrong.data.spotReveal.afterGrid.find((c) => c.id === wrong.data.spotReveal.changedCellId);
+    return b.shape !== a.shape && b.color !== a.color;
+  })());
 
   // two more wrong answers -> lives out, run finishes early
   const w2 = await answerCurrent(env, 'u-spot', start.data.runId, 'spot', { correct: false });
