@@ -1603,6 +1603,60 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
     }
   }
 
+  // Idempotent v3.3.10 migration: illustrations for the full 6,000 bank
+  // (2026-12-22). V3_3_6 ran before the 1,800 expansion questions were
+  // inserted, so they never received illustrations. This reruns the
+  // (expanded) inference engines on rows that still have none, after the
+  // AI QC stem fixes above; curated/existing illustrations are preserved.
+  // Engines never read correctIndex; asked values stay '?'.
+  const v3310IllustrationsApplied = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_10_ILLUSTRATIONS_6000_2026'")
+    .get() as { key: string } | undefined;
+
+  if (!v3310IllustrationsApplied) {
+    const nowIso = new Date().toISOString();
+    const rows = db.prepare(`
+      SELECT id, subject, topic, subtopic, question_text, choices_json
+      FROM protected_questions
+      WHERE illustration_type IS NULL OR illustration_type = '' OR illustration_type = 'none'
+    `).all() as unknown as Array<{
+      id: string; subject: string; topic: string; subtopic: string;
+      question_text: string; choices_json: string;
+    }>;
+    const updateIllusStmt = db.prepare(`
+      UPDATE protected_questions
+      SET illustration_type = ?, illustration_data_json = ?, updated_at = ?
+      WHERE id = ? AND (illustration_type IS NULL OR illustration_type = '' OR illustration_type = 'none')
+    `);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of rows) {
+        let choices: string[] = [];
+        try { choices = JSON.parse(row.choices_json) as string[]; } catch { choices = []; }
+        const input = {
+          id: row.id, subject: row.subject as ProtectedQuestion['subject'],
+          topic: row.topic, subtopic: row.subtopic,
+          question: row.question_text, choices,
+        };
+        const inferred =
+          row.subject === 'math' || row.subject === 'aptitude'
+            ? inferMathAptitudeIllustration(input)
+            : row.subject === 'science' || row.subject === 'social'
+              ? inferScienceSocialIllustration(input)
+              : inferThaiEnglishIllustration(input);
+        if (!inferred) continue;
+        updateIllusStmt.run(inferred.type, JSON.stringify(inferred.data), nowIso, row.id);
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_10_ILLUSTRATIONS_6000_2026', nowIso);
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+      throw err;
+    }
+  }
+
   seededForDb.add(db);
 }
 
