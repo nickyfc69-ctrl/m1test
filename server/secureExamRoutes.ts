@@ -89,6 +89,7 @@ import { registerAdminOverviewRoutes } from './adminOverviewRoutes.ts';
 import { grantExamReward, registerEconomyRoutes } from './economyRoutes.ts';
 import { recordGameEvent, registerGameExpansionRoutes } from './gameExpansion.ts';
 import { registerGameModes2Routes } from './gameModes2.ts';
+import { registerGameModes3Routes } from './gameModes3.ts';
 
 interface SecureExamRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -1350,6 +1351,21 @@ export function createSecureExamRouter(
   /* ==================== MODES2: MENTAL / SEQUENCE / VOCAB / LEAGUE ==================== */
 
   registerGameModes2Routes(router, {
+    db,
+    requireVerifiedUser,
+    logAudit,
+    getClientIp,
+    checkGate: (principal, now) => {
+      const gate = checkDailyPretestGate(db, principal, now);
+      return gate.blocked
+        ? { blocked: true, body: dailyPretestBlockedBody(gate.status, gate.curfew, gate.gradePlan) }
+        : { blocked: false };
+    },
+  });
+
+  /* ==================== MODES3: THAI MAP / SENTENCE / PET / SEASON ==================== */
+
+  registerGameModes3Routes(router, {
     db,
     requireVerifiedUser,
     logAudit,

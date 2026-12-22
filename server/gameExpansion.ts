@@ -78,7 +78,9 @@ export type GameMode =
   | 'challenge'
   | 'mental'
   | 'sequence'
-  | 'vocab';
+  | 'vocab'
+  | 'map'
+  | 'sentence';
 
 const SUBJECTS = ['math', 'science', 'english', 'thai', 'social', 'aptitude'];
 export const CHALLENGE_QUESTION_COUNT = 10;
@@ -117,6 +119,9 @@ export const EXPANSION_BADGES: ExpansionBadgeDef[] = [
   { id: 'first-win-mental', label: 'คิดเลขไวครั้งแรก', desc: 'โหมดคิดเลขไวตอบถูกอย่างน้อย 10 ข้อในรอบเดียว', reward: 30 },
   { id: 'first-win-sequence', label: 'ความจำลำดับครั้งแรก', desc: 'โหมดความจำลำดับจำถูกอย่างน้อย 5 รอบในรอบเดียว', reward: 30 },
   { id: 'first-win-vocab', label: 'พิมพ์ศัพท์ครั้งแรก', desc: 'โหมดพิมพ์ศัพท์ตอบถูกอย่างน้อย 10 คำในรอบเดียว', reward: 30 },
+  { id: 'first-win-map', label: 'นักสำรวจแผนที่ไทย', desc: 'โหมดแผนที่ประเทศไทยตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'first-win-sentence', label: 'นักเรียงประโยค', desc: 'โหมดเรียงประโยคตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'season-top10', label: 'ติด Top 10 ฤดูกาล', desc: 'จบฤดูกาลรายเดือนด้วยอันดับ 1-10', reward: 100 },
   { id: 'pretest-streak-7', label: 'ผ่าน Pretest 7 วันติด', desc: 'ผ่าน Daily Pretest ติดต่อกัน 7 วัน', reward: 100 },
   { id: 'correct-100', label: 'ตอบถูกครบ 100 ข้อ', desc: 'ตอบถูกสะสมครบ 100 ข้อจากทุกโหมดเซิร์ฟเวอร์', reward: 50 },
   { id: 'correct-500', label: 'ตอบถูกครบ 500 ข้อ', desc: 'ตอบถูกสะสมครบ 500 ข้อจากทุกโหมดเซิร์ฟเวอร์', reward: 100 },
@@ -317,6 +322,7 @@ export function isModeWin(
   if (mode === 'tower') return (s.floorsCleared ?? 0) >= 10;
   if (mode === 'match') return (s.wavesCleared ?? 0) >= 2 || (s.pairsMatched ?? 0) >= 12;
   if (mode === 'mental' || mode === 'vocab') return (s.correct ?? 0) >= 10;
+  if (mode === 'map' || mode === 'sentence') return (s.correct ?? 0) >= 7;
   if (mode === 'sequence') return (s.roundsCleared ?? s.floorsCleared ?? 0) >= 5;
   return false;
 }
@@ -336,7 +342,8 @@ export function computeEventPoints(input: GameEventInput): number {
     points = input.scorePoints;
   } else if (
     input.mode === 'pvp' || input.mode === 'ai' || input.mode === 'challenge' || input.mode === 'match' ||
-    input.mode === 'mental' || input.mode === 'vocab' || input.mode === 'sequence'
+    input.mode === 'mental' || input.mode === 'vocab' || input.mode === 'sequence' ||
+    input.mode === 'map' || input.mode === 'sentence'
   ) {
     points = input.score ?? (input.correct ?? 0) * 100;
   } else if (input.mode === 'tower') {
@@ -618,6 +625,15 @@ function collectBadgeStats(db: DatabaseSync, uid: string): BadgeStats {
     );
   }
 
+  if (tableExists(db, 'game_modes3_runs')) {
+    legacyCorrect += statNum(
+      db,
+      `SELECT COALESCE(SUM(correct),0) AS n FROM game_modes3_runs
+       WHERE uid = ? AND status = 'finished' AND flagged < 3`,
+      [uid]
+    );
+  }
+
   return {
     winsByMode,
     pvpWins,
@@ -636,7 +652,7 @@ function earnedBadgeIds(stats: BadgeStats): Set<string> {
   const earned = new Set<string>();
   if (stats.pvpWins >= 1) earned.add('first-win');
   if (stats.pvpWins >= 10) earned.add('wins-10');
-  for (const mode of ['bomb', 'boss', 'blitz', 'tower', 'match', 'mental', 'sequence', 'vocab']) {
+  for (const mode of ['bomb', 'boss', 'blitz', 'tower', 'match', 'mental', 'sequence', 'vocab', 'map', 'sentence']) {
     if ((stats.winsByMode[mode] ?? 0) >= 1) earned.add(`first-win-${mode}`);
   }
   if (stats.pretestStreak >= 7) earned.add('pretest-streak-7');

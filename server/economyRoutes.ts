@@ -157,7 +157,7 @@ export const DAILY_MISSIONS: Array<{
   { id: 'play1', label: 'เล่นแมตช์หรือโหมดใดก็ได้ 1 รอบ', metric: 'matches', target: 1, reward: 30 },
   { id: 'correct10', label: 'ตอบถูก 10 ข้อวันนี้', metric: 'correct', target: 10, reward: 50 },
   { id: 'play3', label: 'เล่นแมตช์หรือโหมดใดก็ได้ 3 รอบ', metric: 'matches', target: 3, reward: 60 },
-  { id: 'solo1', label: 'เล่นโหมดเดี่ยว (กู้ระเบิด/บอส/สายฟ้า/หอคอย/จับคู่/คิดเลขไว/ความจำลำดับ/พิมพ์ศัพท์) 1 รอบ', metric: 'soloRuns', target: 1, reward: 30 },
+  { id: 'solo1', label: 'เล่นโหมดเดี่ยว (กู้ระเบิด/บอส/สายฟ้า/หอคอย/จับคู่/คิดเลขไว/ความจำลำดับ/พิมพ์ศัพท์/แผนที่ไทย/เรียงประโยค) 1 รอบ', metric: 'soloRuns', target: 1, reward: 30 },
   { id: 'pretest1', label: 'ผ่าน Daily Pretest วันนี้', metric: 'pretestPass', target: 1, reward: 40 },
   { id: 'exam1', label: 'ส่งข้อสอบ 1 ชุดวันนี้', metric: 'examSubmits', target: 1, reward: 40 },
   { id: 'modes3', label: 'เล่นครบ 3 โหมดต่างกันวันนี้', metric: 'distinctModes', target: 3, reward: 60 },
@@ -1020,6 +1020,34 @@ export function missionProgress(
            WHERE uid = ? AND status = 'finished' AND flagged < 3
              AND finished_at >= ? AND finished_at < ?
              AND (answered >= 4 OR (mode = 'sequence' AND rounds_cleared >= 2))
+           GROUP BY mode`
+        )
+        .all(uid, startMs, endMs) as unknown as Array<{
+        mode: string;
+        runs: number;
+        correct_sum: number;
+      }>;
+      for (const row of rows) {
+        const runs = Math.max(0, Math.floor(Number(row.runs) || 0));
+        if (runs <= 0) continue;
+        soloRuns += runs;
+        matches += runs;
+        modes.add(row.mode);
+        correct += Math.max(0, Math.floor(Number(row.correct_sum) || 0));
+      }
+    } catch { /* optional table shape differs: contributes zero */ }
+  }
+
+  // Modes3 solo runs (map/sentence, server/gameModes3.ts): finished,
+  // answered >= 4, flagged < 3.
+  if (tableExists(db, 'game_modes3_runs')) {
+    try {
+      const rows = db
+        .prepare(
+          `SELECT mode, COUNT(*) AS runs, COALESCE(SUM(correct), 0) AS correct_sum
+           FROM game_modes3_runs
+           WHERE uid = ? AND status = 'finished' AND flagged < 3
+             AND finished_at >= ? AND finished_at < ? AND answered >= 4
            GROUP BY mode`
         )
         .all(uid, startMs, endMs) as unknown as Array<{

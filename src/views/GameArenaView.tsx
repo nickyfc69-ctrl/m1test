@@ -118,6 +118,7 @@ import { AiBossDuel } from '../components/game/AiBossDuel';
 import { ShopPanel } from '../components/game/ShopPanel';
 import { GameExpansionPanel } from '../components/game/GameExpansionPanel';
 import { GameModes2Panel, WeekendEventBanner } from '../components/game/GameModes2Panel';
+import { GameModes3Panel } from '../components/game/GameModes3Panel';
 import { getEquippedAvatar } from '../lib/gameShop';
 import {
   ECONOMY_OFFLINE_MESSAGE,
@@ -153,7 +154,7 @@ type ArenaPhase =
   | 'AI_BOSS_DUEL'
   | 'GAME_SHOP'
   | 'SUMMARY';
-type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'game_shop' | 'history' | 'expansion' | 'modes2';
+type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'game_shop' | 'history' | 'expansion' | 'modes2' | 'modes3';
 
 interface GameArenaViewProps {
   userId: string;
@@ -2787,6 +2788,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             { key: 'game_shop', label: 'ร้านค้า & ภารกิจรายวัน', icon: Gift },
             { key: 'expansion', label: 'ภารกิจ & ท้าทายเพื่อน', icon: Trophy },
             { key: 'modes2', label: 'โหมดใหม่ & ลีกห้องเรียน', icon: Sparkles },
+            { key: 'modes3', label: 'แผนที่ไทย & คู่หู & ฤดูกาล', icon: Trophy },
             { key: 'history', label: 'ประวัติเกม', icon: History },
           ] as const
         ).map((tab) => {
@@ -3579,6 +3581,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
       {/* TAB: NEW GAME MODES + CLASSROOM LEAGUE */}
       {hubTab === 'modes2' && (
         <GameModes2Panel
+          userId={userId}
+          studentName={studentName}
+          onCoinsChanged={() => void refreshEconomy()}
+        />
+      )}
+
+      {/* TAB: THAI MAP / SENTENCE / PET / SEASON */}
+      {hubTab === 'modes3' && (
+        <GameModes3Panel
           userId={userId}
           studentName={studentName}
           onCoinsChanged={() => void refreshEconomy()}
