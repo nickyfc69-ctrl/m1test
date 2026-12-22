@@ -85,7 +85,11 @@ export type GameMode =
   | 'reading'
   | 'fraction'
   | 'history'
-  | 'quest';
+  | 'quest'
+  | 'remedial'
+  | 'chart'
+  | 'geometry'
+  | 'idiom';
 
 const SUBJECTS = ['math', 'science', 'english', 'thai', 'social', 'aptitude'];
 export const CHALLENGE_QUESTION_COUNT = 10;
@@ -131,6 +135,10 @@ export const EXPANSION_BADGES: ExpansionBadgeDef[] = [
   { id: 'fraction_master', label: 'เซียนเศษส่วนภาพ', desc: 'โหมดเศษส่วนภาพตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'history_master', label: 'นักเรียงประวัติศาสตร์', desc: 'โหมดเรียงเหตุการณ์ตอบถูกอย่างน้อย 6 ชุดในรอบเดียว', reward: 30 },
   { id: 'quest_hero', label: 'ผู้พิชิตเควสต์', desc: 'ผ่านด่านเควสต์เนื้อเรื่องครบ 30 ด่าน', reward: 150 },
+  { id: 'remedial_hero', label: 'นักซ่อมจุดอ่อน', desc: 'โหมดซ่อมจุดอ่อนตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'chart_reader', label: 'นักอ่านกราฟ', desc: 'โหมดอ่านตารางกราฟตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'geometry_master', label: 'เซียนเรขาคณิต', desc: 'โหมดเรขาคณิตภาพตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
+  { id: 'idiom_master', label: 'เซียนสำนวนไทย', desc: 'โหมดคำไทยสำนวนตอบถูกอย่างน้อย 7 ข้อในรอบเดียว', reward: 30 },
   { id: 'season-top10', label: 'ติด Top 10 ฤดูกาล', desc: 'จบฤดูกาลรายเดือนด้วยอันดับ 1-10', reward: 100 },
   { id: 'pretest-streak-7', label: 'ผ่าน Pretest 7 วันติด', desc: 'ผ่าน Daily Pretest ติดต่อกัน 7 วัน', reward: 100 },
   { id: 'correct-100', label: 'ตอบถูกครบ 100 ข้อ', desc: 'ตอบถูกสะสมครบ 100 ข้อจากทุกโหมดเซิร์ฟเวอร์', reward: 50 },
@@ -368,7 +376,7 @@ export function isModeWin(
   if (mode === 'tower') return (s.floorsCleared ?? 0) >= 10;
   if (mode === 'match') return (s.wavesCleared ?? 0) >= 2 || (s.pairsMatched ?? 0) >= 12;
   if (mode === 'mental' || mode === 'vocab') return (s.correct ?? 0) >= 10;
-  if (mode === 'map' || mode === 'sentence' || mode === 'science' || mode === 'listening' || mode === 'reading' || mode === 'fraction') return (s.correct ?? 0) >= 7;
+  if (mode === 'map' || mode === 'sentence' || mode === 'science' || mode === 'listening' || mode === 'reading' || mode === 'fraction' || mode === 'remedial' || mode === 'chart' || mode === 'geometry' || mode === 'idiom') return (s.correct ?? 0) >= 7;
   if (mode === 'history') return (s.correct ?? 0) >= 6;
   if (mode === 'quest') return (s.correct ?? 0) >= 4;
   return false;
@@ -391,7 +399,8 @@ export function computeEventPoints(input: GameEventInput): number {
     input.mode === 'mental' || input.mode === 'vocab' ||
     input.mode === 'map' || input.mode === 'sentence' ||
     input.mode === 'science' || input.mode === 'listening' ||
-    input.mode === 'reading' || input.mode === 'fraction' || input.mode === 'history' || input.mode === 'quest'
+    input.mode === 'reading' || input.mode === 'fraction' || input.mode === 'history' || input.mode === 'quest' ||
+    input.mode === 'remedial' || input.mode === 'chart' || input.mode === 'geometry' || input.mode === 'idiom'
   ) {
     points = input.score ?? (input.correct ?? 0) * 100;
   } else if (input.mode === 'tower') {
@@ -802,6 +811,10 @@ function earnedBadgeIds(stats: BadgeStats): Set<string> {
   if ((stats.winsByMode['fraction'] ?? 0) >= 1) earned.add('fraction_master');
   if ((stats.winsByMode['history'] ?? 0) >= 1) earned.add('history_master');
   if (stats.questCleared >= 30) earned.add('quest_hero');
+  if ((stats.winsByMode['remedial'] ?? 0) >= 1) earned.add('remedial_hero');
+  if ((stats.winsByMode['chart'] ?? 0) >= 1) earned.add('chart_reader');
+  if ((stats.winsByMode['geometry'] ?? 0) >= 1) earned.add('geometry_master');
+  if ((stats.winsByMode['idiom'] ?? 0) >= 1) earned.add('idiom_master');
   if (stats.pretestStreak >= 7) earned.add('pretest-streak-7');
   if (stats.totalCorrect >= 100) earned.add('correct-100');
   if (stats.totalCorrect >= 500) earned.add('correct-500');
