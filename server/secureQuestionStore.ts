@@ -56,6 +56,12 @@ import { SCIENCE_EXPANSION_2026 } from './questionBank/scienceExpansion2026.ts';
 import { THAI_EXPANSION_2026 } from './questionBank/thaiExpansion2026.ts';
 import { SOCIAL_EXPANSION_2026 } from './questionBank/socialExpansion2026.ts';
 import { APTITUDE_EXPANSION_2026 } from './questionBank/aptitudeExpansion2026.ts';
+import { MATH_EXPANSION_1000_2026 } from './questionBank/mathExpansion1000_2026.ts';
+import { SCIENCE_EXPANSION_1000_2026 } from './questionBank/scienceExpansion1000_2026.ts';
+import { ENGLISH_EXPANSION_1000_2026 } from './questionBank/englishExpansion1000_2026.ts';
+import { THAI_EXPANSION_1000_2026 } from './questionBank/thaiExpansion1000_2026.ts';
+import { SOCIAL_EXPANSION_1000_2026 } from './questionBank/socialExpansion1000_2026.ts';
+import { APTITUDE_EXPANSION_1000_2026 } from './questionBank/aptitudeExpansion1000_2026.ts';
 import { inferMathAptitudeIllustration } from './questionBank/illustrationMathAptitude.ts';
 import { inferScienceSocialIllustration } from './questionBank/illustrationScienceSocial.ts';
 import { inferThaiEnglishIllustration } from './questionBank/illustrationThaiEnglish.ts';
@@ -1428,6 +1434,61 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
       }
       db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
         'V3_3_7_QBANK_QUALITY_2026', nowIso);
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+      throw err;
+    }
+  }
+
+  // Idempotent v3.3.8 migration: expansion to 1,000 per subject (2026-12-22).
+  // +300 original questions per subject x 6 = +1,800; total 6,000.
+  // Answer positions 75/75/75/75 per new batch, grade-balanced,
+  // qcStatus REVIEW_REQUIRED pending human academic review.
+  const v338ExpansionApplied = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_8_EXPANSION_1000_2026'")
+    .get() as { key: string } | undefined;
+
+  if (!v338ExpansionApplied) {
+    const nowIso = new Date().toISOString();
+    const insertStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const expansion1000: ProtectedQuestion[] = [
+      ...MATH_EXPANSION_1000_2026,
+      ...SCIENCE_EXPANSION_1000_2026,
+      ...ENGLISH_EXPANSION_1000_2026,
+      ...THAI_EXPANSION_1000_2026,
+      ...SOCIAL_EXPANSION_1000_2026,
+      ...APTITUDE_EXPANSION_1000_2026,
+    ];
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of expansion1000) {
+        insertStmt.run(
+          q.id, q.code, q.subject, q.topic, q.subtopic || q.topic, q.difficulty,
+          normalizeGradeLevel(q.gradeLevel), q.pool || 'SECURE_EXAM', q.questionType || 'mcq',
+          q.question, JSON.stringify(q.choices), q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation, q.hint || '', q.recommendedSeconds || 55, q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'REVIEW_REQUIRED',
+          JSON.stringify(['Original authored 2026 expansion-to-1000 item; pending qualified human academic review']),
+          q.sourceTag ?? 'EXPANSION_1000_2026',
+          q.createdAt ?? nowIso, nowIso
+        );
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_8_EXPANSION_1000_2026', nowIso);
       db.exec('COMMIT');
       cachedQcReport = null;
     } catch (err) {

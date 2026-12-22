@@ -14,10 +14,10 @@ const rows = db.prepare('SELECT * FROM protected_questions ORDER BY subject,id')
 const norm = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 const subjects = [...new Set(rows.map((r) => r.subject))];
 
-check('total 4200', rows.length === 4200, `got ${rows.length}`);
+check('total 6000', rows.length === 6000, `got ${rows.length}`);
 for (const subj of subjects) {
   const rs = rows.filter((r) => r.subject === subj);
-  check(`${subj} 700`, rs.length === 700, `got ${rs.length}`);
+  check(`${subj} 1000`, rs.length === 1000, `got ${rs.length}`);
   const pos = [0, 0, 0, 0];
   let severe = 0, bias = 0, explMissing = 0, hintMissing = 0;
   for (const r of rs) {
@@ -32,8 +32,8 @@ for (const subj of subjects) {
     if (!r.hint?.trim()) hintMissing++;
     if (ch.length !== 4 || ch.some((c) => !String(c).trim())) check(`${r.id} choices valid`, false);
   }
-  // position balance: every slot within 150-200 (target 175)
-  check(`${subj} answer positions balanced ${pos.join('/')}`, pos.every((p) => p >= 150 && p <= 200));
+  // position balance: every slot within 225-275 (target 250)
+  check(`${subj} answer positions balanced ${pos.join('/')}`, pos.every((p) => p >= 225 && p <= 275));
   console.log(`  ${subj}: pos=${pos.join('/')} lengthBias=${bias} severe=${severe}`);
   if (subj === 'social') check('social length bias <= 10', bias <= 10, `got ${bias}`);
   check(`${subj} severe length bias <= 5`, severe <= 5, `got ${severe}`);
@@ -78,11 +78,13 @@ const after = db.prepare('SELECT id,choices_json,correct_index,hint,qc_status FR
 check('reseed idempotent', before === after);
 const mig = db.prepare("SELECT key FROM app_migrations WHERE key='V3_3_7_QBANK_QUALITY_2026'").get();
 check('V3_3_7 migration recorded', !!mig);
+const mig8 = db.prepare("SELECT key FROM app_migrations WHERE key='V3_3_8_EXPANSION_1000_2026'").get();
+check('V3_3_8 migration recorded', !!mig8);
 
 // QC status not faked: REVIEW_REQUIRED still present in bulk
 const review = rows.filter((r) => r.qc_status === 'REVIEW_REQUIRED').length;
 console.log(`  REVIEW_REQUIRED=${review}`);
-check('REVIEW_REQUIRED not mass-approved', review >= 1000, `got ${review}`);
+check('REVIEW_REQUIRED not mass-approved', review >= 3000, `got ${review}`);
 
 console.log(`\nquestionBankQuality: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
