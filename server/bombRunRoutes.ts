@@ -34,6 +34,7 @@ import {
   type PracticeGameDeps,
 } from './practiceGameRoutes.ts';
 import { checkDailyPretestGate, dailyPretestBlockedBody } from './dailyPretest.ts';
+import { recordGameEvent } from './gameExpansion.ts';
 
 import {
   grantEconomyReward,
@@ -399,6 +400,25 @@ function finishRun(
   run.finished_at = now;
   run.summary_json = JSON.stringify(summary);
 
+  try {
+    recordGameEvent(db, {
+      uid: run.uid,
+      eventId: `bomb:${run.id}`,
+      mode: 'bomb',
+      correct: run.defused,
+      answered: run.attempted,
+      eligible,
+      perfect: run.attempted >= 10 && run.defused === run.attempted,
+      wavesCleared: run.waves_cleared,
+      meta: { runId: run.id, deck: run.deck, maxCombo: run.max_combo },
+      now,
+      audit,
+      actorRole,
+      ipAddress,
+    });
+  } catch (err) {
+    console.error('[game-expansion] bomb event record failed', run.id, err);
+  }
   audit({
     actorUserId: run.uid,
     actorRole,

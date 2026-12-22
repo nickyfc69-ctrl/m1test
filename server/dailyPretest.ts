@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Request, RequestHandler, Router } from 'express';
 import { DatabaseSync } from 'node:sqlite';
 import { bangkokDateKey, grantEconomyReward } from './economyRoutes.ts';
+import { recordGameEvent } from './gameExpansion.ts';
 import {
   checkCurfewGate,
   curfewBlockedBody,
@@ -536,7 +537,7 @@ export interface DailyPretestDeps {
 }
 
 interface PretestRequest extends Request {
-  verifiedPrincipal?: { id: string; role?: string; status?: string };
+  verifiedPrincipal?: { id: string; role?: string; status?: string; displayName?: string };
 }
 
 export function registerDailyPretestRoutes(router: Router, deps: DailyPretestDeps): void {
@@ -754,6 +755,26 @@ export function registerDailyPretestRoutes(router: Router, deps: DailyPretestDep
         };
       }
 
+      if (passedNow && !existing?.passed_at) {
+        try {
+          recordGameEvent(db, {
+            uid: principal.id,
+            eventId: `pretest:${principal.id}:${session.date_key}`,
+            mode: 'pretest',
+            correct: score,
+            answered: questionIds.length,
+            win: true,
+            displayName: principal.displayName ?? null,
+            meta: { dateKey: session.date_key, sessionId: session.id },
+            now,
+            audit: logAudit,
+            actorRole: principal.role ?? null,
+            ipAddress: getClientIp(req),
+          });
+        } catch (err) {
+          console.error('[game-expansion] pretest event record failed', session.id, err);
+        }
+      }
       logAudit({
         actorUserId: principal.id,
         actorRole: principal.role ?? null,

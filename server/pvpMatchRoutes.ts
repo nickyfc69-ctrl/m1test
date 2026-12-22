@@ -13,6 +13,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { awardPvpMatchRewards, consumeMatchPowerup } from './economyRoutes.ts';
 import type { AiBotLevel } from './economyRoutes.ts';
 import { checkDailyPretestGate, dailyPretestBlockedBody } from './dailyPretest.ts';
+import { recordGameEvent } from './gameExpansion.ts';
 
 
 export interface PvpPrincipal {
@@ -636,6 +637,48 @@ export function registerPvpMatchRoutes(router: Router, deps: PvpMatchDeps): void
       );
     } catch (err) {
       console.error('[economy] PvP match reward failed', match.id, err);
+    }
+    // Weekly leaderboard + badge events (idempotent per match+uid).
+    try {
+      for (const p of players) {
+        if (p.is_bot) continue;
+        const answeredRow = db
+          .prepare('SELECT COUNT(*) AS n FROM pvp_match_answers WHERE match_id = ? AND uid = ?')
+          .get(match.id, p.uid) as unknown as { n: number } | undefined;
+        const answered = answeredRow?.n ?? p.current_index;
+        let outcome: 'win' | 'loss' | 'draw';
+        if (match.mode === '2v2') {
+          outcome =
+            result.winningTeam === 'draw' || !result.winningTeam
+              ? 'draw'
+              : p.team === result.winningTeam
+                ? 'win'
+                : 'loss';
+        } else if (result.winnerUids.includes(p.uid)) {
+          outcome = result.winnerUids.length === 1 ? 'win' : 'draw';
+        } else {
+          outcome = 'loss';
+        }
+        recordGameEvent(db, {
+          uid: p.uid,
+          eventId: `pvp:${match.id}:${p.uid}`,
+          mode: match.mode === 'ai' ? 'ai' : 'pvp',
+          correct: p.correct_count,
+          answered,
+          score: p.score,
+          win: outcome === 'win',
+          eligible:
+            !!match.started_at && !p.left_flag && p.flagged_count < 3 && answered >= 5,
+          displayName: p.display_name,
+          meta: { matchId: match.id, pvpMode: match.mode, outcome },
+          now,
+          audit: logAudit,
+          actorRole: req?.verifiedPrincipal?.role ?? null,
+          ipAddress: req ? getClientIp(req) : 'server',
+        });
+      }
+    } catch (err) {
+      console.error('[game-expansion] PvP event record failed', match.id, err);
     }
     logAudit({
       actorUserId: req?.verifiedPrincipal?.id ?? match.host_uid,

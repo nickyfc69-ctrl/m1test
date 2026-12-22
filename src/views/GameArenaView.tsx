@@ -116,6 +116,7 @@ import { PvpBattleMode } from '../components/game/PvpBattleMode';
 import { TournamentMode } from '../components/game/TournamentMode';
 import { AiBossDuel } from '../components/game/AiBossDuel';
 import { ShopPanel } from '../components/game/ShopPanel';
+import { GameExpansionPanel } from '../components/game/GameExpansionPanel';
 import { getEquippedAvatar } from '../lib/gameShop';
 import {
   ECONOMY_OFFLINE_MESSAGE,
@@ -151,7 +152,7 @@ type ArenaPhase =
   | 'AI_BOSS_DUEL'
   | 'GAME_SHOP'
   | 'SUMMARY';
-type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'game_shop' | 'history';
+type HubTab = 'bosses' | 'tower' | 'match' | 'bomb' | 'blitz' | 'pvp' | 'quests' | 'pet_shop' | 'game_shop' | 'history' | 'expansion';
 
 interface GameArenaViewProps {
   userId: string;
@@ -2781,6 +2782,7 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             },
             { key: 'pet_shop', label: 'ร้านค้าคู่หู', icon: ShoppingBag },
             { key: 'game_shop', label: 'ร้านค้า & ภารกิจรายวัน', icon: Gift },
+            { key: 'expansion', label: 'ภารกิจ & ท้าทายเพื่อน', icon: Trophy },
             { key: 'history', label: 'ประวัติเกม', icon: History },
           ] as const
         ).map((tab) => {
@@ -3559,6 +3561,15 @@ export const GameArenaView: React.FC<GameArenaViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB: GAME EXPANSION — missions / badges / weekly / friend challenges */}
+      {hubTab === 'expansion' && (
+        <GameExpansionPanel
+          userId={userId}
+          studentName={studentName}
+          onCoinsChanged={() => void refreshEconomy()}
+        />
       )}
 
       {/* TAB: FULL GAME HISTORY & DETAILED COIN LEDGER */}

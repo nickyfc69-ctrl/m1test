@@ -133,10 +133,35 @@ const INVENTORY_TYPE: Record<EconomyItemType, string> = {
 
 const UNIQUE_ITEM_TYPES = new Set<EconomyItemType>(['skin', 'frame', 'accessory']);
 
-export const DAILY_MISSIONS = [
-  { id: 'play1', label: 'เล่นแมตช์ใดก็ได้ 1 แมตช์', metric: 'matches' as const, target: 1, reward: 30 },
-  { id: 'correct10', label: 'ตอบถูก 10 ข้อวันนี้', metric: 'correct' as const, target: 10, reward: 50 },
-  { id: 'play3', label: 'เล่นแมตช์ใดก็ได้ 3 แมตช์', metric: 'matches' as const, target: 3, reward: 60 },
+export type MissionMetric =
+  | 'matches'
+  | 'correct'
+  | 'soloRuns'
+  | 'pretestPass'
+  | 'examSubmits'
+  | 'distinctModes';
+
+/**
+ * Daily missions. `matches`/`correct` count every server-scored activity
+ * (PvP/AI matches, single-player bomb/boss/blitz/tower/match runs, friend
+ * challenges, Daily Pretest pass, exam submits) — see missionProgress.
+ * Existing ids (play1/correct10/play3) keep working unchanged.
+ */
+export const DAILY_MISSIONS: Array<{
+  id: string;
+  label: string;
+  metric: MissionMetric;
+  target: number;
+  reward: number;
+}> = [
+  { id: 'play1', label: 'เล่นแมตช์หรือโหมดใดก็ได้ 1 รอบ', metric: 'matches', target: 1, reward: 30 },
+  { id: 'correct10', label: 'ตอบถูก 10 ข้อวันนี้', metric: 'correct', target: 10, reward: 50 },
+  { id: 'play3', label: 'เล่นแมตช์หรือโหมดใดก็ได้ 3 รอบ', metric: 'matches', target: 3, reward: 60 },
+  { id: 'solo1', label: 'เล่นโหมดเดี่ยว (กู้ระเบิด/บอส/สายฟ้า/หอคอย/จับคู่) 1 รอบ', metric: 'soloRuns', target: 1, reward: 30 },
+  { id: 'pretest1', label: 'ผ่าน Daily Pretest วันนี้', metric: 'pretestPass', target: 1, reward: 40 },
+  { id: 'exam1', label: 'ส่งข้อสอบ 1 ชุดวันนี้', metric: 'examSubmits', target: 1, reward: 40 },
+  { id: 'modes3', label: 'เล่นครบ 3 โหมดต่างกันวันนี้', metric: 'distinctModes', target: 3, reward: 60 },
+  { id: 'correct25', label: 'ตอบถูก 25 ข้อวันนี้', metric: 'correct', target: 25, reward: 80 },
 ];
 
 /* ============================ pure helpers (unit-testable) ============================ */
@@ -795,20 +820,44 @@ export function grantEconomyReward(db: DatabaseSync, opts: GrantOptions): GrantR
 
 /* ============================ missions ============================ */
 
+export interface MissionProgress {
+  matches: number;
+  correct: number;
+  soloRuns: number;
+  pretestPass: number;
+  examSubmits: number;
+  distinctModes: number;
+}
+
+/**
+ * Mission progress for one Bangkok day, derived ONLY from server tables:
+ * finished PvP/AI matches (>= 5 server answers, did not leave), finished
+ * single-player arena runs (boss/blitz/tower/match, >= 4 answered/attempts,
+ * flagged < 3) and bomb runs (>= 5 attempted, flagged < 3), finished friend
+ * challenges, today's Daily Pretest pass and completed exam submits
+ * (>= 5 questions). `matches` is the total of all of those activities;
+ * `correct` sums server-graded correct answers across the same sources.
+ * Missing optional tables (partial test DBs) simply contribute zero.
+ */
 export function missionProgress(
   db: DatabaseSync,
   uid: string,
   dateKey: string
-): { matches: number; correct: number } {
+): MissionProgress {
   const { startMs, endMs } = bangkokDayRangeMs(dateKey);
+  const modes = new Set<string>();
   let matches = 0;
   let correct = 0;
+  let soloRuns = 0;
+  let pretestPass = 0;
+  let examSubmits = 0;
+
   if (
     tableExists(db, 'pvp_matches') &&
     tableExists(db, 'pvp_match_players') &&
     tableExists(db, 'pvp_match_answers')
   ) {
-    matches = pvpStat(
+    const pvpMatches = pvpStat(
       db,
       `SELECT COUNT(*) AS n FROM pvp_matches m
        JOIN pvp_match_players p ON p.match_id = m.id
@@ -818,20 +867,129 @@ export function missionProgress(
          AND (SELECT COUNT(*) FROM pvp_match_answers a WHERE a.match_id = m.id AND a.uid = p.uid) >= 5`,
       [uid, startMs, endMs]
     );
-    correct = pvpStat(
+    if (pvpMatches > 0) modes.add('pvp');
+    matches += pvpMatches;
+    correct += pvpStat(
       db,
       `SELECT COUNT(*) AS n FROM pvp_match_answers
        WHERE uid = ? AND correct = 1 AND answered_at >= ? AND answered_at < ?`,
       [uid, startMs, endMs]
     );
   }
-  return { matches, correct };
+
+  // Single-player arena runs: summary_json carries server correct/answered;
+  // state_json carries flagged/mismatches. Parse in JS (bounded: one day).
+  if (tableExists(db, 'arena_runs')) {
+    try {
+      const rows = db
+        .prepare(
+          `SELECT mode, summary_json, state_json FROM arena_runs
+           WHERE uid = ? AND status = 'finished'
+             AND finished_at >= ? AND finished_at < ? LIMIT 500`
+        )
+        .all(uid, startMs, endMs) as unknown as Array<{
+        mode: string;
+        summary_json: string | null;
+        state_json: string | null;
+      }>;
+      for (const row of rows) {
+        let summary: Record<string, unknown> = {};
+        let state: Record<string, unknown> = {};
+        try {
+          summary = row.summary_json ? (JSON.parse(row.summary_json) as Record<string, unknown>) : {};
+        } catch { /* ignore */ }
+        try {
+          state = row.state_json ? (JSON.parse(row.state_json) as Record<string, unknown>) : {};
+        } catch { /* ignore */ }
+        const answered = Number(summary.answered ?? 0);
+        const flagged = Number(state.flagged ?? 0);
+        if (answered < 4 || flagged >= 3) continue;
+        soloRuns += 1;
+        matches += 1;
+        modes.add(row.mode);
+        correct += Math.max(0, Math.floor(Number(summary.correct ?? 0)) || 0);
+      }
+    } catch { /* optional table shape differs: contributes zero */ }
+  }
+
+  if (tableExists(db, 'bomb_runs')) {
+    const bombRuns = pvpStat(
+      db,
+      `SELECT COUNT(*) AS n FROM bomb_runs
+       WHERE uid = ? AND status = 'finished' AND attempted >= 5 AND flagged_count < 3
+         AND finished_at >= ? AND finished_at < ?`,
+      [uid, startMs, endMs]
+    );
+    if (bombRuns > 0) modes.add('bomb');
+    soloRuns += bombRuns;
+    matches += bombRuns;
+    correct += pvpStat(
+      db,
+      `SELECT COALESCE(SUM(defused), 0) AS n FROM bomb_runs
+       WHERE uid = ? AND status = 'finished' AND attempted >= 5 AND flagged_count < 3
+         AND finished_at >= ? AND finished_at < ?`,
+      [uid, startMs, endMs]
+    );
+  }
+
+  if (tableExists(db, 'challenge_attempts')) {
+    const challenges = pvpStat(
+      db,
+      `SELECT COUNT(*) AS n FROM challenge_attempts
+       WHERE uid = ? AND status = 'finished' AND flagged < 3
+         AND finished_at >= ? AND finished_at < ?`,
+      [uid, startMs, endMs]
+    );
+    if (challenges > 0) modes.add('challenge');
+    matches += challenges;
+    correct += pvpStat(
+      db,
+      `SELECT COALESCE(SUM(correct), 0) AS n FROM challenge_attempts
+       WHERE uid = ? AND status = 'finished' AND flagged < 3
+         AND finished_at >= ? AND finished_at < ?`,
+      [uid, startMs, endMs]
+    );
+  }
+
+  if (tableExists(db, 'daily_pretest_status')) {
+    const row = db
+      .prepare(
+        'SELECT best_score, passed_at FROM daily_pretest_status WHERE uid = ? AND date_key = ?'
+      )
+      .get(uid, dateKey) as unknown as { best_score: number; passed_at: number | null } | undefined;
+    if (row?.passed_at) {
+      pretestPass = 1;
+      matches += 1;
+      modes.add('pretest');
+      correct += Math.max(0, Math.floor(row.best_score ?? 0));
+    }
+  }
+
+  if (tableExists(db, 'secure_exam_sessions')) {
+    try {
+      const startIso = new Date(startMs).toISOString();
+      const endIso = new Date(endMs).toISOString();
+      const row = db
+        .prepare(
+          `SELECT COUNT(*) AS n, COALESCE(SUM(score), 0) AS s FROM secure_exam_sessions
+           WHERE owner_user_id = ? AND status = 'completed' AND total_questions >= 5
+             AND completed_at >= ? AND completed_at < ?`
+        )
+        .get(uid, startIso, endIso) as unknown as { n: number; s: number } | undefined;
+      examSubmits = row?.n ?? 0;
+      if (examSubmits > 0) modes.add('exam');
+      matches += examSubmits;
+      correct += Math.max(0, Math.floor(row?.s ?? 0));
+    } catch { /* optional table shape differs: contributes zero */ }
+  }
+
+  return { matches, correct, soloRuns, pretestPass, examSubmits, distinctModes: modes.size };
 }
 
 export function missionsDto(db: DatabaseSync, uid: string, dateKey: string) {
   const progress = missionProgress(db, uid, dateKey);
   return DAILY_MISSIONS.map((mission) => {
-    const raw = mission.metric === 'matches' ? progress.matches : progress.correct;
+    const raw = progress[mission.metric];
     const claimed = !!findLedger(db, uid, `mission:${dateKey}:${mission.id}`);
     const cappedProgress = Math.min(raw, mission.target);
     return {
@@ -1467,7 +1625,7 @@ export function registerEconomyRoutes(router: Router, deps: EconomyDeps): void {
         });
       }
       const progress = missionProgress(db, principal.id, dateKey);
-      const raw = mission.metric === 'matches' ? progress.matches : progress.correct;
+      const raw = progress[mission.metric];
       if (raw < mission.target) {
         return fail(res, 409, 'Mission not complete yet', 'MISSION_INCOMPLETE', {
           wallet: walletDto(ensureEconomyWallet(db, principal.id)),

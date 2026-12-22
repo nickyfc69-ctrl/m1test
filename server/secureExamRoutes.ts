@@ -87,6 +87,7 @@ import {
 import { registerCurfewRoutes } from './curfew.ts';
 import { registerAdminOverviewRoutes } from './adminOverviewRoutes.ts';
 import { grantExamReward, registerEconomyRoutes } from './economyRoutes.ts';
+import { recordGameEvent, registerGameExpansionRoutes } from './gameExpansion.ts';
 
 interface SecureExamRequest extends Request {
   verifiedPrincipal?: VerifiedExamPrincipal;
@@ -1329,6 +1330,21 @@ export function createSecureExamRouter(
 
   registerDailyPretestRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
   registerCurfewRoutes(router, { db, requireVerifiedUser, logAudit, getClientIp });
+
+  /* ==================== GAME EXPANSION: BADGES / WEEKLY / CHALLENGES ==================== */
+
+  registerGameExpansionRoutes(router, {
+    db,
+    requireVerifiedUser,
+    logAudit,
+    getClientIp,
+    checkGate: (principal, now) => {
+      const gate = checkDailyPretestGate(db, principal, now);
+      return gate.blocked
+        ? { blocked: true, body: dailyPretestBlockedBody(gate.status, gate.curfew, gate.gradePlan) }
+        : { blocked: false };
+    },
+  });
 
   /* ==================== ADMIN OVERVIEW & TOOLS ==================== */
 
@@ -3713,6 +3729,23 @@ export function createSecureExamRouter(
           if (grant) economyReward = { coins: grant.grantedCoins, xp: grant.grantedXp };
         } catch (err) {
           console.error('[economy] Exam reward failed', sessionId, err);
+        }
+        try {
+          recordGameEvent(db, {
+            uid: principal.id,
+            eventId: `exam:${sessionId}`,
+            mode: 'exam',
+            correct: score,
+            answered: totalQuestions,
+            eligible: totalQuestions >= 5,
+            displayName: principal.displayName ?? null,
+            meta: { sessionId, accuracy },
+            audit: logAudit,
+            actorRole: principal.role,
+            ipAddress: getClientIp(req),
+          });
+        } catch (err) {
+          console.error('[game-expansion] exam event record failed', sessionId, err);
         }
 
         const questions = questionIds

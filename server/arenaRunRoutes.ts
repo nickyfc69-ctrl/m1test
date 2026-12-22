@@ -31,6 +31,7 @@ import {
 } from './economyRoutes.ts';
 import { ARENA_MATCH_DECKS } from './arenaMatchDecks.ts';
 import { checkDailyPretestGate, dailyPretestBlockedBody } from './dailyPretest.ts';
+import { recordGameEvent } from './gameExpansion.ts';
 
 
 export interface ArenaPrincipal {
@@ -1008,6 +1009,30 @@ export function registerArenaRunRoutes(router: Router, deps: ArenaRunDeps): void
       { status: 'finished', finishedAt: now, summary, pending: null },
       now
     );
+    try {
+      recordGameEvent(db, {
+        uid: run.uid,
+        eventId: `arena:${run.id}`,
+        mode,
+        correct,
+        answered,
+        score: state.score,
+        win: mode === 'boss' ? state.victory : undefined,
+        eligible: computed.eligible,
+        floorsCleared: state.floorsCleared,
+        mismatches: state.mismatches,
+        pairsMatched: state.pairsMatched,
+        wavesCleared: state.wavesCleared,
+        displayName: req.verifiedPrincipal?.displayName ?? null,
+        meta: { runId: run.id, bossId: run.boss_id, subjectKey: run.subject_key },
+        now,
+        audit: logAudit,
+        actorRole: req.verifiedPrincipal?.role ?? null,
+        ipAddress: getClientIp(req),
+      });
+    } catch (err) {
+      console.error('[game-expansion] arena event record failed', run.id, err);
+    }
     logAudit({
       actorUserId: run.uid,
       actorRole: req.verifiedPrincipal?.role ?? null,

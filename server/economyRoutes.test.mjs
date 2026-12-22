@@ -126,7 +126,8 @@ try {
   eq('chest free', r.json.chest.freeAvailable, true);
   eq('chest maxOpens', r.json.chest.maxOpens, 3);
   check('catalog skins', r.json.catalog.skins.length === 9);
-  check('missions listed', r.json.missions.length === 3);
+  check('missions listed', r.json.missions.length === 8);
+  check('legacy mission ids kept', ['play1','correct10','play3'].every((id) => r.json.missions.some((m) => m.id === id)));
   r = await call('GET', '/economy/me', 'u-welcome');
   eq('welcome not double-granted', r.json.wallet.coins, 90);
   eq('welcome not in daily cap', r.json.caps.coinsEarnedToday, 0);
