@@ -74,6 +74,15 @@ registerQcBatchRoutes(router, {
   nowFn: () => Date.UTC(2026, 11, 22, 12, 0, 0),
 });
 app.use('/api', router);
+// AI QC records (separate from Human QC)
+{
+  const insAi = db.prepare(
+    'INSERT INTO ai_qc_reviews (question_id, subject, status, reviewer, reviewed_at, note) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  insAi.run('m0', 'math', 'AI_QC_SUSPECT', 'AI-QC-2026-12-22', '2026-12-22T00:00:00.000Z', 'น่าสงสัย');
+  insAi.run('m1', 'math', 'AI_QC_FIXED', 'AI-QC-2026-12-22', '2026-12-22T00:00:00.000Z', 'แก้แล้ว');
+  insAi.run('m2', 'math', 'AI_QC_PASSED', 'AI-QC-2026-12-22', '2026-12-22T00:00:00.000Z', '');
+}
 const server = app.listen(0);
 const base = `http://127.0.0.1:${server.address().port}/api`;
 
@@ -128,6 +137,9 @@ eq('done1 untouched by student', statusOf('m0').qc_status, 'REVIEW_REQUIRED');
   eq('stats rejected', data.stats.rejected, 1);
   check('stats byGrade present', data.stats.byGrade.P4 > 0);
   check('stats byDifficulty present', data.stats.byDifficulty.BASIC > 0);
+  eq('stats aiQc total', data.stats.aiQc.total, 3);
+  eq('stats aiQc suspect', data.stats.aiQc.suspect, 1);
+  eq('stats aiQc math fixed', data.stats.aiQc.bySubject.math.fixed, 1);
 }
 
 /* batch fetch + flags */
@@ -143,6 +155,11 @@ eq('done1 untouched by student', statusOf('m0').qc_status, 'REVIEW_REQUIRED');
   const dup = sci.data.questions.find((q) => q.id === 'dup1');
   check('near duplicate flagged', dup.flags.nearDuplicate);
   eq('invalid subject 400', (await call('GET', '/admin/qc/batch?subject=nope')).status, 400);
+  const suspectBatch = await call('GET', '/admin/qc/batch?subject=math&size=20&mode=sequential&aiQc=suspect');
+  eq('aiQc suspect filter size', suspectBatch.data.questions.length, 1);
+  eq('aiQc suspect badge', suspectBatch.data.questions[0].aiQc.status, 'AI_QC_SUSPECT');
+  eq('aiQc suspect note', suspectBatch.data.questions[0].aiQc.note, 'น่าสงสัย');
+  eq('invalid aiQc filter 400', (await call('GET', '/admin/qc/batch?aiQc=nope')).status, 400);
 }
 
 /* attestation required */
@@ -203,6 +220,91 @@ eq('approve-rest unreviewed sample 409', (await call('POST', '/admin/qc/approve-
   eq('approve-rest changed remaining math', data.changed, 40);
   eq('math remaining now 0', data.stats.bySubject.math.remaining, 0);
   check('approve-rest audit mode', auditLog.some((a) => a.detail.includes('approve_rest')));
+}
+
+
+/* guided sample 60 + approve-rest excludes AI suspect */
+{
+  // 25 aptitude REVIEW_REQUIRED: 2 suspect, 5 fixed, 18 passed
+  for (let i = 0; i < 25; i++) {
+    ins.run(`a${i}`, `APT-${i}`, 'aptitude', diffs[i % 4], ['P4', 'P5', 'P6'][i % 3],
+      `โจทย์ความถนัดข้อที่ ${i} ข้อใดถูกต้อง`,
+      JSON.stringify(['ก1', 'ข2', 'ค3', 'ง4']), i % 4, 'คิดทีละขั้น', 1, 'REVIEW_REQUIRED');
+  }
+  const insAi = db.prepare(
+    'INSERT INTO ai_qc_reviews (question_id, subject, status, reviewer, reviewed_at, note) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  for (let i = 0; i < 25; i++) {
+    const st = i < 2 ? 'AI_QC_SUSPECT' : i < 7 ? 'AI_QC_FIXED' : 'AI_QC_PASSED';
+    insAi.run(`a${i}`, 'aptitude', st, 'AI-QC-2026-12-22', '2026-12-22T00:00:00.000Z', st === 'AI_QC_SUSPECT' ? 'รอคนตัดสิน' : '');
+  }
+  eq('guided student forbidden', (await call('GET', '/admin/qc/guided-sample', { role: 'STUDENT' })).status, 403);
+  const g1 = await call('GET', '/admin/qc/guided-sample');
+  const aptSample = g1.data.questions.filter((q) => q.subject === 'aptitude');
+  eq('guided aptitude exactly 10', aptSample.length, 10);
+  check('guided excludes suspect', aptSample.every((q) => q.aiQc?.status !== 'AI_QC_SUSPECT' && q.id !== 'a0' && q.id !== 'a1'));
+  eq('guided mixes 3 AI-fixed', aptSample.filter((q) => q.aiQc?.status === 'AI_QC_FIXED').length, 3);
+  eq('guided mixes 7 AI-passed', aptSample.filter((q) => q.aiQc?.status === 'AI_QC_PASSED').length, 7);
+  eq('guided grade spread all grades', new Set(aptSample.map((q) => q.gradeLevel)).size, 3);
+  check('guided difficulty spread >=3', new Set(aptSample.map((q) => q.difficulty)).size >= 3);
+  check('guided payload has stem/choices/correct/explanation',
+    aptSample.every((q) => q.stem && q.choices.length === 4 && q.explanation));
+  // persisted: reload returns same pending ids
+  const g2 = await call('GET', '/admin/qc/guided-sample');
+  eq('guided reload same ids',
+    JSON.stringify(g2.data.questions.filter((q) => q.subject === 'aptitude').map((q) => q.id).sort()),
+    JSON.stringify(aptSample.map((q) => q.id).sort()));
+  // progress in stats
+  const st1 = (await call('GET', '/admin/qc/stats')).data.stats.bySubject.aptitude;
+  eq('progress samplePending 10', st1.samplePending, 10);
+  eq('progress sampleDone false', st1.sampleDone, false);
+  eq('progress suspectRemaining 2', st1.suspectRemaining, 2);
+  eq('progress willApprove 23', st1.willApprove, 23);
+  // approve-rest blocked before sample done (no sampleIds, guided not done)
+  eq('approve-rest blocked before sample', (await call('POST', '/admin/qc/approve-rest', {
+    body: { subject: 'aptitude', sampleIds: [], attestation: true, confirm: true },
+  })).status, 409);
+  // attestation enforced on guided submit
+  eq('guided submit no attestation 400', (await call('POST', '/admin/qc/batch-review', {
+    body: { action: 'approve', ids: aptSample.map((q) => q.id), mode: 'guided_sample' },
+  })).status, 400);
+  // reject 1 sample -> top-up replacement on reload
+  const rejectId = aptSample[0].id;
+  await call('POST', '/admin/qc/batch-review', {
+    body: { action: 'reject', ids: [rejectId], attestation: true, mode: 'guided_sample' },
+  });
+  const g3 = await call('GET', '/admin/qc/guided-sample');
+  const apt3 = g3.data.questions.filter((q) => q.subject === 'aptitude');
+  eq('guided top-up back to 10 pending', apt3.length, 10);
+  check('guided top-up excludes rejected+suspect',
+    apt3.every((q) => q.id !== rejectId && q.aiQc?.status !== 'AI_QC_SUSPECT'));
+  // approve the 10 sample
+  const appr = await call('POST', '/admin/qc/batch-review', {
+    body: { action: 'approve', ids: apt3.map((q) => q.id), attestation: true, mode: 'guided_sample' },
+  });
+  eq('guided sample approved 10', appr.data.changed, 10);
+  const st2 = (await call('GET', '/admin/qc/stats')).data.stats.bySubject.aptitude;
+  eq('progress sampleApproved 10', st2.sampleApproved, 10);
+  eq('progress sampleDone true', st2.sampleDone, true);
+  // remaining: 25 - 1 rejected - 10 approved = 14, of which 2 suspect
+  eq('progress remaining 14', st2.remaining, 14);
+  eq('progress willApprove 12', st2.willApprove, 12);
+  // approve-rest via guided proof, suspects excluded
+  const rest = await call('POST', '/admin/qc/approve-rest', {
+    body: { subject: 'aptitude', sampleIds: [], attestation: true, confirm: true },
+  });
+  eq('approve-rest changed excludes suspect', rest.data.changed, 12);
+  eq('approve-rest suspectExcluded 2', rest.data.suspectExcluded, 2);
+  eq('suspect a0 still REVIEW_REQUIRED', statusOf('a0').qc_status, 'REVIEW_REQUIRED');
+  eq('suspect a1 still REVIEW_REQUIRED', statusOf('a1').qc_status, 'REVIEW_REQUIRED');
+  eq('aptitude remaining = suspects only', rest.data.stats.bySubject.aptitude.remaining, 2);
+  // idempotent
+  const rest2 = await call('POST', '/admin/qc/approve-rest', {
+    body: { subject: 'aptitude', sampleIds: [], attestation: true, confirm: true },
+  });
+  eq('approve-rest idempotent changed 0', rest2.data.changed, 0);
+  eq('approve-rest idempotent suspectExcluded 2', rest2.data.suspectExcluded, 2);
+  check('guided audit recorded', auditLog.some((a) => a.detail.includes('guided_sample')));
 }
 
 /* CSV export */

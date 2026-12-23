@@ -47,6 +47,12 @@ export function ensureQcBatchSchema(db: DatabaseSync): void {
       attestation INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS qc_guided_sample (
+      question_id TEXT PRIMARY KEY,
+      subject TEXT NOT NULL,
+      assigned_by TEXT NOT NULL DEFAULT '',
+      assigned_at INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS ai_qc_reviews (
       question_id TEXT PRIMARY KEY,
       subject TEXT NOT NULL,
@@ -170,6 +176,34 @@ export function stratifiedPick<T extends { grade_level: string | null; difficult
   return mode === 'random' ? shuffle(picked.slice(0, size)) : picked.slice(0, size);
 }
 
+/**
+ * Guided sample pick for one subject: exactly `size` questions (when the
+ * pool allows), stratified across grade×difficulty, mixing AI_QC_FIXED
+ * (about 3, so the reviewer sees what AI changed) with AI_QC_PASSED.
+ * AI_QC_SUSPECT questions are never sampled — they need individual
+ * decisions, not a sample-based bulk approval.
+ */
+export function pickGuidedSample<T extends { grade_level: string | null; difficulty: string; aiStatus?: string | null }>(
+  rows: T[],
+  size = MIN_SAMPLE_FOR_REST
+): T[] {
+  const eligible = rows.filter((r) => r.aiStatus !== 'AI_QC_SUSPECT');
+  if (eligible.length <= size) return stratifiedPick(eligible, size, 'random');
+  const fixed = eligible.filter((r) => r.aiStatus === 'AI_QC_FIXED');
+  const passed = eligible.filter((r) => r.aiStatus === 'AI_QC_PASSED');
+  const fixedQuota = Math.min(3, fixed.length, size);
+  const picked: T[] = [
+    ...stratifiedPick(fixed, fixedQuota, 'random'),
+    ...stratifiedPick(passed, size - fixedQuota, 'random'),
+  ];
+  if (picked.length < size) {
+    const chosen = new Set(picked);
+    const rest = eligible.filter((r) => !chosen.has(r));
+    picked.push(...stratifiedPick(rest, size - picked.length, 'random'));
+  }
+  return shuffle(picked.slice(0, size));
+}
+
 /* ---------------- routes ---------------- */
 
 export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): void {
@@ -202,7 +236,7 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
   function stats() {
     const empty = {
       total: 0, remaining: 0, approved: 0, rejected: 0, percentReviewed: 0,
-      bySubject: {} as Record<string, { total: number; remaining: number; approved: number; rejected: number }>,
+      bySubject: {} as Record<string, { total: number; remaining: number; approved: number; rejected: number; suspectRemaining: number; willApprove: number; sampleApproved: number; samplePending: number; sampleRejected: number; sampleDone: boolean }>,
       byGrade: {} as Record<string, number>,
       byDifficulty: {} as Record<string, number>,
       byStatus: {} as Record<string, number>,
@@ -217,11 +251,11 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
        FROM protected_questions GROUP BY subject, grade_level, difficulty, qc_status`
     ).all() as unknown as Array<{ subject: string; grade_level: string | null; difficulty: string; qc_status: string; n: number }>;
     const out = structuredClone(empty);
-    for (const s of SUBJECTS) out.bySubject[s] = { total: 0, remaining: 0, approved: 0, rejected: 0 };
+    for (const s of SUBJECTS) out.bySubject[s] = { total: 0, remaining: 0, approved: 0, rejected: 0, suspectRemaining: 0, willApprove: 0, sampleApproved: 0, samplePending: 0, sampleRejected: 0, sampleDone: false };
     for (const r of rows) {
       out.total += r.n;
       out.byStatus[r.qc_status] = (out.byStatus[r.qc_status] ?? 0) + r.n;
-      const subj = out.bySubject[r.subject] ?? (out.bySubject[r.subject] = { total: 0, remaining: 0, approved: 0, rejected: 0 });
+      const subj = out.bySubject[r.subject] ?? (out.bySubject[r.subject] = { total: 0, remaining: 0, approved: 0, rejected: 0, suspectRemaining: 0, willApprove: 0, sampleApproved: 0, samplePending: 0, sampleRejected: 0, sampleDone: false });
       subj.total += r.n;
       if (r.qc_status === 'REVIEW_REQUIRED') {
         out.remaining += r.n;
@@ -253,6 +287,35 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
         else if (r.status === 'AI_QC_SUSPECT') { out.aiQc.suspect += r.n; bucket.suspect += r.n; }
       }
     } catch { /* ai_qc_reviews may not exist on very old DBs */ }
+    // Suspect questions still awaiting an individual human decision, and
+    // guided-sample progress per subject (sample done = >=10 approved).
+    try {
+      const suspectRows = db.prepare(
+        `SELECT q.subject AS subject, COUNT(*) AS n
+         FROM protected_questions q JOIN ai_qc_reviews a ON a.question_id = q.id
+         WHERE q.qc_status = 'REVIEW_REQUIRED' AND a.status = 'AI_QC_SUSPECT'
+         GROUP BY q.subject`
+      ).all() as unknown as Array<{ subject: string; n: number }>;
+      for (const r of suspectRows) {
+        if (out.bySubject[r.subject]) out.bySubject[r.subject].suspectRemaining = r.n;
+      }
+      const sampleRows = db.prepare(
+        `SELECT g.subject AS subject, q.qc_status AS qc_status, COUNT(*) AS n
+         FROM qc_guided_sample g JOIN protected_questions q ON q.id = g.question_id
+         GROUP BY g.subject, q.qc_status`
+      ).all() as unknown as Array<{ subject: string; qc_status: string; n: number }>;
+      for (const r of sampleRows) {
+        const bucket = out.bySubject[r.subject];
+        if (!bucket) continue;
+        if (r.qc_status === 'APPROVED' || r.qc_status === 'PUBLISHED') bucket.sampleApproved += r.n;
+        else if (r.qc_status === 'REVIEW_REQUIRED') bucket.samplePending += r.n;
+        else if (r.qc_status === 'REJECTED') bucket.sampleRejected += r.n;
+      }
+    } catch { /* tables may not exist on very old DBs */ }
+    for (const bucket of Object.values(out.bySubject)) {
+      bucket.willApprove = Math.max(0, bucket.remaining - bucket.suspectRemaining);
+      bucket.sampleDone = bucket.sampleApproved >= MIN_SAMPLE_FOR_REST;
+    }
     const reviewed = out.approved + out.rejected;
     out.percentReviewed = out.total ? Math.round((reviewed / out.total) * 1000) / 10 : 0;
     return out;
@@ -275,6 +338,39 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
       history,
     });
   });
+
+  /** Map question rows to the review payload (stem/choices/correct/explanation/AI note/flags). */
+  function toQuestionPayload(rows: QRow[]) {
+    const aiQcById = new Map<string, { status: string; note: string; reviewer: string }>();
+    try {
+      const aiRows = db.prepare(
+        'SELECT question_id, status, note, reviewer FROM ai_qc_reviews'
+      ).all() as unknown as Array<{ question_id: string; status: string; note: string; reviewer: string }>;
+      for (const r of aiRows) aiQcById.set(r.question_id, r);
+    } catch { /* table may not exist yet */ }
+    const stemRows = db.prepare(
+      'SELECT subject, question_text FROM protected_questions'
+    ).all() as unknown as Array<{ subject: string; question_text: string }>;
+    const stemKeyCounts = new Map<string, number>();
+    for (const r of stemRows) {
+      const key = `${r.subject}|${stemKeyOf(r.question_text)}`;
+      stemKeyCounts.set(key, (stemKeyCounts.get(key) ?? 0) + 1);
+    }
+    return rows.map((row) => {
+      const choices = parseChoices(row.choices_json);
+      return {
+        id: row.id, code: row.code, subject: row.subject,
+        topic: row.topic, subtopic: row.subtopic,
+        difficulty: row.difficulty, gradeLevel: row.grade_level ?? 'P6',
+        stem: row.question_text, choices, correctIndex: row.correct_index,
+        explanation: row.explanation, hint: row.hint,
+        qcStatus: row.qc_status,
+        aiQc: aiQcById.get(row.id) ?? null,
+        flags: computeFlags(choices, row.correct_index, row.hint,
+          `${row.subject}|${stemKeyOf(row.question_text)}`, stemKeyCounts),
+      };
+    });
+  }
 
   router.get('/admin/qc/batch', requireVerifiedUser({ bypassCache: true }), (req: AdminRequest, res) => {
     if (!requireAdmin(req, res)) return;
@@ -309,40 +405,8 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
       `SELECT ${COLUMNS} FROM protected_questions WHERE ${where.join(' AND ')} ORDER BY code ASC`
     ).all(...binds) as unknown as QRow[];
 
-    // AI QC status per picked question (badge in the review panel).
-    const aiQcById = new Map<string, { status: string; note: string; reviewer: string }>();
-    try {
-      const aiRows = db.prepare(
-        'SELECT question_id, status, note, reviewer FROM ai_qc_reviews'
-      ).all() as unknown as Array<{ question_id: string; status: string; note: string; reviewer: string }>;
-      for (const r of aiRows) aiQcById.set(r.question_id, r);
-    } catch { /* table may not exist yet */ }
-
-    // Near-duplicate keys across the whole bank (same subject).
-    const stemRows = db.prepare(
-      'SELECT subject, question_text FROM protected_questions'
-    ).all() as unknown as Array<{ subject: string; question_text: string }>;
-    const stemKeyCounts = new Map<string, number>();
-    for (const r of stemRows) {
-      const key = `${r.subject}|${stemKeyOf(r.question_text)}`;
-      stemKeyCounts.set(key, (stemKeyCounts.get(key) ?? 0) + 1);
-    }
-
     const picked = stratifiedPick(rows, size, mode);
-    const questions = picked.map((row) => {
-      const choices = parseChoices(row.choices_json);
-      return {
-        id: row.id, code: row.code, subject: row.subject,
-        topic: row.topic, subtopic: row.subtopic,
-        difficulty: row.difficulty, gradeLevel: row.grade_level ?? 'P6',
-        stem: row.question_text, choices, correctIndex: row.correct_index,
-        explanation: row.explanation, hint: row.hint,
-        qcStatus: row.qc_status,
-        aiQc: aiQcById.get(row.id) ?? null,
-        flags: computeFlags(choices, row.correct_index, row.hint,
-          `${row.subject}|${stemKeyOf(row.question_text)}`, stemKeyCounts),
-      };
-    });
+    const questions = toQuestionPayload(picked);
     return res.json({ ok: true, questions, remaining: rows.length, size, mode, subject: subject || null });
   });
 
@@ -431,6 +495,72 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
     return body;
   }
 
+  /**
+   * Guided sample: exactly 10 questions per subject (60 total) to review
+   * first. The assignment is persisted, so reloading returns the same
+   * pending questions; rejected sample questions are topped up with fresh
+   * ones until 10 per subject are approved. AI_QC_SUSPECT is excluded.
+   */
+  router.get('/admin/qc/guided-sample', requireVerifiedUser({ bypassCache: true }), (req: AdminRequest, res) => {
+    if (!requireAdmin(req, res)) return;
+    if (!tableExists()) {
+      return res.json({ ok: true, questions: [], progress: stats().bySubject, samplePerSubject: MIN_SAMPLE_FOR_REST });
+    }
+    const prefixed = COLUMNS.split(', ').map((c) => `q.${c}`).join(', ');
+    for (const subject of SUBJECTS) {
+      const assigned = db.prepare(
+        `SELECT q.qc_status AS qc_status, COUNT(*) AS n
+         FROM qc_guided_sample g JOIN protected_questions q ON q.id = g.question_id
+         WHERE g.subject = ? GROUP BY q.qc_status`
+      ).all(subject) as unknown as Array<{ qc_status: string; n: number }>;
+      let approved = 0;
+      let pending = 0;
+      for (const r of assigned) {
+        if (r.qc_status === 'APPROVED' || r.qc_status === 'PUBLISHED') approved += r.n;
+        else if (r.qc_status === 'REVIEW_REQUIRED') pending += r.n;
+      }
+      const need = MIN_SAMPLE_FOR_REST - approved - pending;
+      if (need <= 0) continue;
+      const candidates = db.prepare(
+        `SELECT ${prefixed}, a.status AS ai_status
+         FROM protected_questions q
+         LEFT JOIN ai_qc_reviews a ON a.question_id = q.id
+         WHERE q.subject = ? AND q.qc_status = 'REVIEW_REQUIRED'
+           AND (a.status IS NULL OR a.status != 'AI_QC_SUSPECT')
+           AND q.id NOT IN (SELECT question_id FROM qc_guided_sample)
+         ORDER BY q.code ASC`
+      ).all(subject) as unknown as Array<QRow & { ai_status: string | null }>;
+      const picked = pickGuidedSample(
+        candidates.map((r) => ({ ...r, aiStatus: r.ai_status })), need
+      );
+      const insert = db.prepare(
+        `INSERT OR IGNORE INTO qc_guided_sample (question_id, subject, assigned_by, assigned_at)
+         VALUES (?, ?, ?, ?)`
+      );
+      for (const q of picked) {
+        insert.run(q.id, subject, req.verifiedPrincipal!.id, nowFn());
+      }
+    }
+    const pendingRows = (db.prepare(
+      `SELECT ${prefixed}
+       FROM qc_guided_sample g JOIN protected_questions q ON q.id = g.question_id
+       WHERE q.qc_status = 'REVIEW_REQUIRED'
+       ORDER BY q.code ASC`
+    ).all() as unknown as QRow[])
+      .sort((a, b) => SUBJECTS.indexOf(a.subject) - SUBJECTS.indexOf(b.subject));
+    return res.json({
+      ok: true,
+      questions: toQuestionPayload(pendingRows),
+      progress: stats().bySubject,
+      samplePerSubject: MIN_SAMPLE_FOR_REST,
+      totalSample: MIN_SAMPLE_FOR_REST * SUBJECTS.length,
+      reviewer: {
+        id: req.verifiedPrincipal!.id,
+        name: req.verifiedPrincipal!.displayName ?? '',
+      },
+    });
+  });
+
   router.post('/admin/qc/batch-review', requireVerifiedUser({ bypassCache: true }), (req: AdminRequest, res) => {
     if (!requireAdmin(req, res)) return;
     const body = readAttestation(req, res);
@@ -447,7 +577,8 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
       ? (body.notes as Record<string, string>) : {};
     const subject = typeof body.subject === 'string' && SUBJECTS.includes(body.subject) ? body.subject : null;
     if (!tableExists()) return fail(res, 404, 'ไม่พบคลังข้อสอบ', 'QUESTION_NOT_FOUND');
-    const outcome = applyReview(req, action, ids, notes, subject, 'batch');
+    const mode = body.mode === 'guided_sample' ? 'guided_sample' : 'batch';
+    const outcome = applyReview(req, action, ids, notes, subject, mode);
     return res.json({
       ok: true, action,
       changed: outcome.changedIds.length, skipped: outcome.skippedIds.length,
@@ -469,29 +600,52 @@ export function registerQcBatchRoutes(router: Router, deps: AdminOverviewDeps): 
       (Array.isArray(body.sampleIds) ? body.sampleIds : [])
         .filter((x): x is string => typeof x === 'string' && x.length <= 128)
     )];
-    if (sampleIds.length < MIN_SAMPLE_FOR_REST) {
-      return fail(res, 400, `ต้องตรวจตัวอย่างอย่างน้อย ${MIN_SAMPLE_FOR_REST} ข้อก่อนอนุมัติส่วนที่เหลือ`, 'SAMPLE_TOO_SMALL');
-    }
     if (!tableExists()) return fail(res, 404, 'ไม่พบคลังข้อสอบ', 'QUESTION_NOT_FOUND');
-    // Every sample question must already be reviewed (APPROVED) and belong
-    // to this subject — proof the human actually reviewed the sample.
-    const placeholders = sampleIds.map(() => '?').join(',');
-    const sampleRows = db.prepare(
-      `SELECT id, subject, qc_status FROM protected_questions WHERE id IN (${placeholders})`
-    ).all(...sampleIds) as unknown as Array<{ id: string; subject: string; qc_status: string }>;
-    const reviewed = sampleRows.filter((r) => r.subject === subject && r.qc_status === 'APPROVED');
-    if (reviewed.length < MIN_SAMPLE_FOR_REST) {
+    // Proof the human reviewed a sample of this subject, either the guided
+    // sample persisted server-side (>=10 approved) or sample ids supplied
+    // by the client that are genuinely APPROVED in this subject.
+    const guidedRow = db.prepare(
+      `SELECT COUNT(*) AS n FROM qc_guided_sample g
+       JOIN protected_questions q ON q.id = g.question_id
+       WHERE g.subject = ? AND q.qc_status IN ('APPROVED', 'PUBLISHED')`
+    ).get(subject) as unknown as { n: number };
+    let suppliedReviewed = 0;
+    if (sampleIds.length) {
+      const placeholders = sampleIds.map(() => '?').join(',');
+      const sampleRows = db.prepare(
+        `SELECT id, subject, qc_status FROM protected_questions WHERE id IN (${placeholders})`
+      ).all(...sampleIds) as unknown as Array<{ id: string; subject: string; qc_status: string }>;
+      suppliedReviewed = sampleRows.filter(
+        (r) => r.subject === subject && (r.qc_status === 'APPROVED' || r.qc_status === 'PUBLISHED')
+      ).length;
+    }
+    const sampleReviewed = Math.max(guidedRow.n, suppliedReviewed);
+    if (sampleReviewed < MIN_SAMPLE_FOR_REST) {
+      if (sampleIds.length > 0 && sampleIds.length < MIN_SAMPLE_FOR_REST) {
+        return fail(res, 400, `ต้องตรวจตัวอย่างอย่างน้อย ${MIN_SAMPLE_FOR_REST} ข้อก่อนอนุมัติส่วนที่เหลือ`, 'SAMPLE_TOO_SMALL');
+      }
       return fail(res, 409,
         'ตัวอย่างที่ตรวจแล้วยังไม่ครบ กรุณาตรวจและอนุมัติชุดตัวอย่างของวิชานี้ก่อน',
         'SAMPLE_NOT_REVIEWED');
     }
+    // AI_QC_SUSPECT questions are NEVER bulk-approved: they stay
+    // REVIEW_REQUIRED for an individual human decision.
+    const suspectRow = db.prepare(
+      `SELECT COUNT(*) AS n FROM protected_questions q
+       JOIN ai_qc_reviews a ON a.question_id = q.id
+       WHERE q.subject = ? AND q.qc_status = 'REVIEW_REQUIRED' AND a.status = 'AI_QC_SUSPECT'`
+    ).get(subject) as unknown as { n: number };
     const rest = db.prepare(
-      `SELECT id FROM protected_questions WHERE subject = ? AND qc_status = 'REVIEW_REQUIRED' ORDER BY code ASC`
+      `SELECT id FROM protected_questions
+       WHERE subject = ? AND qc_status = 'REVIEW_REQUIRED'
+         AND id NOT IN (SELECT question_id FROM ai_qc_reviews WHERE status = 'AI_QC_SUSPECT')
+       ORDER BY code ASC`
     ).all(subject) as unknown as Array<{ id: string }>;
     const outcome = applyReview(req, 'approve', rest.map((r) => r.id), {}, subject, 'approve_rest');
     return res.json({
       ok: true, action: 'approve', subject,
-      sampleReviewed: reviewed.length,
+      sampleReviewed,
+      suspectExcluded: suspectRow.n,
       changed: outcome.changedIds.length, skipped: outcome.skippedIds.length,
       stats: stats(),
     });

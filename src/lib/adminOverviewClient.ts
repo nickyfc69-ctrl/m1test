@@ -46,16 +46,18 @@ export const saveAnnouncement = (text: string, enabled: boolean) =>
 export const fetchQcStats = () => adminApi<any>('/api/admin/qc/stats');
 export const fetchQcBatch = (params: Record<string, string>) =>
   adminApi<any>(`/api/admin/qc/batch?${new URLSearchParams(params).toString()}`);
+export const fetchQcGuidedSample = () => adminApi<any>('/api/admin/qc/guided-sample');
 export const qcBatchReview = (body: {
   action: 'approve' | 'reject';
   ids: string[];
   attestation: boolean;
   subject?: string;
   notes?: Record<string, string>;
+  mode?: 'batch' | 'guided_sample';
 }) => adminApi<any>('/api/admin/qc/batch-review', { method: 'POST', body: JSON.stringify(body) });
 export const qcApproveRest = (body: {
   subject: string;
-  sampleIds: string[];
+  sampleIds?: string[];
   attestation: boolean;
   confirm: boolean;
 }) => adminApi<any>('/api/admin/qc/approve-rest', { method: 'POST', body: JSON.stringify(body) });
