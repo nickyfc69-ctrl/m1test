@@ -1,8 +1,8 @@
 {
   "name": "smart-m1-exam-master",
   "private": true,
-  "version": "3.4.0",
-  "revision": "rev.01",
+  "version": "3.4.1",
+  "revision": "rev.02",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",

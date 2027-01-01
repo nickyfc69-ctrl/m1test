@@ -1,3 +1,5 @@
+// Paul's version rule (2027-01-01): normal update round bumps patch + rev (v3.4.0 rev.01 -> v3.4.1 rev.02 -> v3.4.2 rev.03 ...); big system changes bump minor (v3.5.0).
+// Bump package.json revision + fallbacks here + index.html title together each round.
 import type { AcademicQcStatus } from '../types/exam';
 import { SCHEMA_VERSION } from './storageEngine';
 
@@ -43,8 +45,8 @@ export interface ServerSystemVersionInfo {
   };
 }
 
-const resolvedVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.4.0';
-const resolvedRevision = typeof __APP_REVISION__ !== 'undefined' ? __APP_REVISION__ : 'rev.01';
+const resolvedVersion = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '3.4.1';
+const resolvedRevision = typeof __APP_REVISION__ !== 'undefined' ? __APP_REVISION__ : 'rev.02';
 
 export const APP_VERSION = resolvedVersion;
 export const APP_REVISION = resolvedRevision;
