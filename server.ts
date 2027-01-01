@@ -8,6 +8,11 @@ import {
   getAuthDatabase,
 } from './server/db.ts';
 import { createApiRouter } from './server/routes.ts';
+import {
+  bootDurableMirror,
+  durableMirrorEnabled,
+  flushDurableMirror,
+} from './server/durableMirror.ts';
 
 async function startServer() {
   const app = express();
@@ -15,6 +20,10 @@ async function startServer() {
   app.use(express.json({ limit: '16mb' }));
 
   const db = getAuthDatabase();
+  // Turso durable mirror: hydrate mirrored tables + question overrides
+  // before serving. No-op (and no early question seeding) when
+  // TURSO_DATABASE_URL is absent and DURABLE_MIRROR is not "on".
+  await bootDurableMirror(db);
   app.use('/api', createApiRouter(db));
 
   const distDir = path.resolve(process.cwd(), 'dist');
@@ -46,14 +55,21 @@ async function startServer() {
   });
 
   const gracefulShutdown = () => {
-    server.close(() => {
+    const finish = () => {
       checkpointAndCloseAuthDb();
       process.exit(0);
+    };
+    server.close(async () => {
+      if (durableMirrorEnabled()) {
+        // Best-effort flush of pending Turso snapshots (bounded).
+        await Promise.race([
+          flushDurableMirror(db).catch(() => undefined),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ]);
+      }
+      finish();
     });
-    setTimeout(() => {
-      checkpointAndCloseAuthDb();
-      process.exit(0);
-    }, 3000).unref();
+    setTimeout(finish, 3000).unref();
   };
 
   process.once('SIGINT', gracefulShutdown);

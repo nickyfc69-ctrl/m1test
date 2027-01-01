@@ -182,8 +182,8 @@ function displayNameMap(db: DatabaseSync): Map<string, string> {
 let cachedVersion: { version: string; revision: string } | null = null;
 function appVersion(): { version: string; revision: string } {
   if (cachedVersion) return cachedVersion;
-  let version = '3.3.0';
-  let revision = 'rev.08';
+  let version = '3.4.0';
+  let revision = 'rev.01';
   try {
     const pkgRaw = JSON.parse(
       fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')

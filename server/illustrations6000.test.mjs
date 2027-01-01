@@ -1,4 +1,4 @@
-/** Illustration coverage for the 6,000-question bank. npx tsx server/illustrations6000.test.mjs */
+/** Illustration coverage for the merged 6,939-question bank (was 6,000 pre-merge). npx tsx server/illustrations6000.test.mjs */
 import { getAuthDatabase } from './db.ts';
 import { ensureProtectedQuestionBankSeeded } from './secureQuestionStore.ts';
 
@@ -10,12 +10,12 @@ ensureProtectedQuestionBankSeeded(db);
 const rows = db.prepare('SELECT * FROM protected_questions ORDER BY subject,id').all();
 const illustrated = rows.filter((r) => r.illustration_type && r.illustration_type !== 'none');
 
-check('total 6000', rows.length === 6000, `got ${rows.length}`);
+check('total 6939', rows.length === 6939, `got ${rows.length}`);
 check('illustrated >= 3000', illustrated.length >= 3000, `got ${illustrated.length}`);
 for (const subj of [...new Set(rows.map((r) => r.subject))]) {
   const n = illustrated.filter((r) => r.subject === subj).length;
   check(`${subj} illustrated >= 400`, n >= 400, `got ${n}`);
-  console.log(`  ${subj}: illustrated=${n}/1000`);
+  console.log(`  ${subj}: illustrated=${n}/${rows.filter((r) => r.subject === subj).length}`);
 }
 const mig = db.prepare("SELECT key FROM app_migrations WHERE key='V3_3_10_ILLUSTRATIONS_6000_2026'").get();
 check('V3_3_10 migration recorded', !!mig);
@@ -43,5 +43,5 @@ const before = snap();
 ensureProtectedQuestionBankSeeded(db);
 check('reseed idempotent', before === snap());
 
-console.log(`\nillustrations6000: ${passed} passed, ${failed} failed (illustrated ${illustrated.length}/6000)`);
+console.log(`\nillustrations6000: ${passed} passed, ${failed} failed (illustrated ${illustrated.length}/6939)`);
 process.exit(failed ? 1 : 0);

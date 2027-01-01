@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { installDurableMirror } from './durableMirror.ts';
 
 export type UserRole = 'STUDENT' | 'PARENT' | 'ADMIN' | 'SUPER_ADMIN';
 export type AccountStatus = 'ACTIVE' | 'SUSPENDED' | 'PENDING_APPROVAL';
@@ -429,6 +430,11 @@ export function getAuthDatabase(customPath?: string): DatabaseSync {
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_pq_grade_level ON protected_questions(grade_level, subject, active);'
   );
+
+  // Turso durable mirror write hook. Completely inert unless
+  // TURSO_DATABASE_URL is set or DURABLE_MIRROR=on (see durableMirror.ts);
+  // bootDurableMirror() in server.ts hydrates before routes are mounted.
+  installDurableMirror(db);
 
   if (!customPath) {
     singletonDb = db;

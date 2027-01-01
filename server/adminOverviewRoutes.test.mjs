@@ -250,7 +250,7 @@ try {
   eq('settings curfew hour default', r.json.settings.curfew.hour, 20);
   eq('settings examDate default', r.json.settings.examDate, '2027-03-20');
   eq('settings announcement shape', r.json.settings.announcement.enabled, false);
-  eq('health version', r.json.health.version, '3.3.0');
+  eq('health version', r.json.health.version, '3.4.0');
   eq('health geminiConfigured true', r.json.health.geminiConfigured, true);
   eq('health dbOk', r.json.health.dbOk, true);
   check('gemini key never leaked', !JSON.stringify(r.json).includes('test-gemini-key'));

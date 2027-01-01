@@ -18,3 +18,9 @@ services:
         sync: false
       - key: DEPLOYMENT_OWNER_EMAIL
         sync: false
+      # Turso durable mirror (dark until both are set in the Render
+      # dashboard; values are never committed).
+      - key: TURSO_DATABASE_URL
+        sync: false
+      - key: TURSO_AUTH_TOKEN
+        sync: false

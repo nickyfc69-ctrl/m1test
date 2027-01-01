@@ -7,6 +7,7 @@ import { AI_QC_ENGLISH_FIXES, AI_QC_ENGLISH_SUSPECTS, AI_QC_ENGLISH_REVIEWED_COU
 import { AI_QC_THAI_FIXES, AI_QC_THAI_SUSPECTS, AI_QC_THAI_REVIEWED_COUNT } from './questionBank/aiQcThai2026.ts';
 import { AI_QC_SOCIAL_FIXES, AI_QC_SOCIAL_SUSPECTS, AI_QC_SOCIAL_REVIEWED_COUNT } from './questionBank/aiQcSocial2026.ts';
 import { AI_QC_APTITUDE_FIXES, AI_QC_APTITUDE_SUSPECTS, AI_QC_APTITUDE_REVIEWED_COUNT } from './questionBank/aiQcAptitude2026.ts';
+import { UPSTREAM_EXPLANATION_PATCHED_AI_QC_IDS } from './questionBank/upstreamExplanationUpgrade2027.ts';
 
 let passed = 0, failed = 0;
 const check = (n, c, x = '') => { if (c) { passed++; console.log(`  ok - ${n}`); } else { failed++; console.error(`  FAIL - ${n} ${x}`); } };
@@ -62,7 +63,10 @@ check('qc_status untouched (all REVIEW_REQUIRED)', notPending.n === 0, `got ${no
 const pending = db.prepare(
   "SELECT COUNT(*) AS n FROM protected_questions WHERE qc_status='REVIEW_REQUIRED'"
 ).get();
-check('REVIEW_REQUIRED still 3480', pending.n === 3480, `got ${pending.n}`);
+// 3,480 AI-QC'd originals + 299 upstream-merge imports whose upstream
+// note says "teacher review 0" (2027-01-01) = 3,779. The AI-QC'd set
+// itself is unchanged (checked above via ai_qc_reviews).
+check('REVIEW_REQUIRED still 3779 (3480 + 299 merge imports)', pending.n === 3779, `got ${pending.n}`);
 
 // Fixes actually applied to the bank.
 let fixesApplied = 0, fixesMissing = 0;
@@ -72,11 +76,18 @@ for (const [, fixes] of SUBJECTS) {
       'SELECT question_text, choices_json, correct_index, explanation, hint FROM protected_questions WHERE id = ?'
     ).get(id);
     if (!row) { fixesMissing++; continue; }
+    // Upstream merge (2027-01-01): for 6 core-identical AI_QC_FIXED
+    // rows the short fixed explanation was superseded by the upstream
+    // detailed explanation, patched to keep the AI QC correction
+    // (UPSTREAM_EXPLANATION_PATCHED_AI_QC_IDS; mergeUpstreamBank.test
+    // asserts the erroneous clauses are gone). All other fix fields
+    // must still match exactly.
+    const explanationSuperseded = UPSTREAM_EXPLANATION_PATCHED_AI_QC_IDS.includes(id);
     const ok =
       (fix.questionText === undefined || row.question_text === fix.questionText) &&
       (fix.choices === undefined || row.choices_json === JSON.stringify(fix.choices)) &&
       (fix.correctIndex === undefined || row.correct_index === fix.correctIndex) &&
-      (fix.explanation === undefined || row.explanation === fix.explanation) &&
+      (fix.explanation === undefined || explanationSuperseded || row.explanation === fix.explanation) &&
       (fix.hint === undefined || row.hint === fix.hint);
     if (ok) fixesApplied++; else fixesMissing++;
   }
