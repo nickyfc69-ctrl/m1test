@@ -524,6 +524,19 @@ export interface RevealedAnswerDetail {
   explanation_illustration_data?: Record<string, unknown>;
 }
 
+/**
+ * Reasoning-choice pick ("เลือกวิธีคิดก่อนดูเฉลย") — practice + Daily Pretest
+ * only. Stores an opaque option id with NO correctness flag, so nothing in
+ * local/session storage reveals whether the method was right before the
+ * answer is revealed. Correctness is re-derived deterministically from
+ * (question, seed) by src/lib/reasoningChoice.ts when a summary is shown.
+ */
+export interface ReasoningChoiceRecord {
+  optionId: string;
+  templateId: string;
+  chosenAt: string;
+}
+
 export interface PracticeFirstAttemptSnapshot {
   selectedIndex: number | null;
   textAnswer?: string | null;
@@ -824,6 +837,8 @@ export interface ExamSession {
   serverManaged?: boolean;
   /** Post-submission revealed answers returned by server (ONLY populated after completed submission) */
   revealedAnswers?: Record<string, RevealedAnswerDetail>;
+  /** Reasoning-choice picks per question (practice/daily_pretest only; optional, legacy-safe) */
+  reasoningChoices?: Record<string, ReasoningChoiceRecord>;
   /** Non-secret display permutation of choices [0..3] per question (enables exact grading after server restart) */
   choiceOrders?: Record<string, [number, number, number, number]>;
   /** Server-authoritative anti-cheat & anti-guessing summary */

@@ -2651,11 +2651,15 @@ export default function App() {
               {activeModule === 'daily_pretest' && isModuleAllowedForRole('daily_pretest', authUser.role) && (
                 <div className="space-y-6">
                   <DailyPretestRunner onStatusChange={refreshDailyPretest} />
-                  <DailyPretestView
-                    db={db}
-                    onUpdateDailyPretest={handleUpdateDailyPretest}
-                    onStartDailyPretest={handleStartDailyPretest}
-                  />
+                  {/* Passed today: hide the legacy Daily set so it does not
+                      invite a redo or show a stale/conflicting set size */}
+                  {!dailyPretestStatus?.passed && (
+                    <DailyPretestView
+                      db={db}
+                      onUpdateDailyPretest={handleUpdateDailyPretest}
+                      onStartDailyPretest={handleStartDailyPretest}
+                    />
+                  )}
                 </div>
               )}
 

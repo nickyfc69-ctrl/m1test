@@ -72,6 +72,11 @@ import { inferMathAptitudeIllustration } from './questionBank/illustrationMathAp
 import { inferScienceSocialIllustration } from './questionBank/illustrationScienceSocial.ts';
 import { inferThaiEnglishIllustration } from './questionBank/illustrationThaiEnglish.ts';
 import {
+  UPSTREAM_MERGE_2027_QUESTIONS,
+  normalizeQuestionStem,
+} from './questionBank/upstreamMerge2027.ts';
+import { UPSTREAM_EXPLANATION_UPGRADE_2027_BY_SUBJECT } from './questionBank/upstreamExplanationUpgrade2027.ts';
+import {
   runAcademicQualityControlAudit,
   validateSemanticTemplateCompatibility,
 } from './academicQcValidator.ts';
@@ -1657,6 +1662,131 @@ export function ensureProtectedQuestionBankSeeded(db: DatabaseSync): void {
     }
   }
 
+  // Idempotent v3.3.11 migration: upstream bank merge (2027-01-01,
+  // imm2tech/m1test rev.22). Imports the 939 upstream-only questions
+  // (940 minus stem duplicate Q-DRV27-064; ours q-x26-sci-044 kept).
+  // INSERT OR IGNORE by id, and a row is also skipped when its
+  // normalized stem already exists (protects admin/custom rows on
+  // existing deployments). QC honesty is baked into the seed data:
+  // FB/Drive-inspired items whose upstream note says "teacher review
+  // 0" arrive as REVIEW_REQUIRED (299); the other 640 keep APPROVED as
+  // upstream provenance only, recorded in qc_notes_json — never as
+  // Human QC by this team. Existing rows, illustrations, qc_status
+  // and ai_qc_reviews are untouched. Newly inserted rows get the same
+  // fill-only-'none' illustration inference as V3_3_10 (engines never
+  // read correctIndex).
+  const v3311UpstreamMergeApplied = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_11_UPSTREAM_MERGE_BANK_939_2027'")
+    .get() as { key: string } | undefined;
+
+  if (!v3311UpstreamMergeApplied) {
+    const nowIso = new Date().toISOString();
+    const existingRows = db
+      .prepare('SELECT id, question_text FROM protected_questions')
+      .all() as unknown as Array<{ id: string; question_text: string }>;
+    const existingIds = new Set(existingRows.map((r) => r.id));
+    const existingStems = new Set(
+      existingRows.map((r) => normalizeQuestionStem(r.question_text))
+    );
+    const insertMergeStmt = db.prepare(`
+      INSERT OR IGNORE INTO protected_questions (
+        id, code, subject, topic, subtopic, difficulty, grade_level, pool, question_type,
+        question_text, choices_json, correct_index, accepted_answers_json,
+        explanation, hint, recommended_seconds, active,
+        illustration_type, illustration_data_json, explanation_illustration_data_json,
+        qc_status, qc_notes_json, source_tag, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const updateMergeIllusStmt = db.prepare(`
+      UPDATE protected_questions
+      SET illustration_type = ?, illustration_data_json = ?, updated_at = ?
+      WHERE id = ? AND (illustration_type IS NULL OR illustration_type = '' OR illustration_type = 'none')
+    `);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const q of UPSTREAM_MERGE_2027_QUESTIONS) {
+        if (existingIds.has(q.id)) continue;
+        const stem = normalizeQuestionStem(q.question);
+        if (existingStems.has(stem)) continue;
+        insertMergeStmt.run(
+          q.id, q.code, q.subject, q.topic, q.subtopic || q.topic, q.difficulty,
+          normalizeGradeLevel(q.gradeLevel), q.pool || 'SECURE_EXAM', q.questionType || 'mcq',
+          q.question, JSON.stringify(q.choices), q.correctIndex,
+          q.acceptedAnswers ? JSON.stringify(q.acceptedAnswers) : null,
+          q.explanation, q.hint || '', q.recommendedSeconds || 55, q.active ? 1 : 0,
+          q.illustration_type || 'none',
+          q.illustration_data ? JSON.stringify(q.illustration_data) : null,
+          q.explanation_illustration_data ? JSON.stringify(q.explanation_illustration_data) : null,
+          q.qcStatus ?? 'REVIEW_REQUIRED',
+          JSON.stringify(q.qcNotes ?? []),
+          q.sourceTag ?? 'UPSTREAM_MERGE_2027',
+          q.createdAt ?? nowIso, nowIso
+        );
+        existingIds.add(q.id);
+        existingStems.add(stem);
+        const input = {
+          id: q.id, subject: q.subject, topic: q.topic,
+          subtopic: q.subtopic || q.topic, question: q.question,
+          choices: [...q.choices],
+        };
+        const inferred =
+          q.subject === 'math' || q.subject === 'aptitude'
+            ? inferMathAptitudeIllustration(input)
+            : q.subject === 'science' || q.subject === 'social'
+              ? inferScienceSocialIllustration(input)
+              : inferThaiEnglishIllustration(input);
+        if (inferred) {
+          updateMergeIllusStmt.run(inferred.type, JSON.stringify(inferred.data), nowIso, q.id);
+        }
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_11_UPSTREAM_MERGE_BANK_939_2027', nowIso);
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+      throw err;
+    }
+  }
+
+  // Idempotent v3.3.12 migration: upstream detailed explanations
+  // (2027-01-01) for the 2,788 shared questions whose core content
+  // (stem + choices + correct index) is identical in both banks.
+  // Explanation column only; hint, illustration, qc_status and
+  // ai_qc_reviews are preserved. The 292 core-differing shared
+  // questions are deliberately NOT in the map (see
+  // questionBank/upstreamReconcile2027.ts): our core and explanation
+  // win there, including the 27 rows that key a different answer.
+  const v3312ExplanationApplied = db
+    .prepare("SELECT key FROM app_migrations WHERE key = 'V3_3_12_UPSTREAM_EXPLANATION_UPGRADE_2788_2027'")
+    .get() as { key: string } | undefined;
+
+  if (!v3312ExplanationApplied) {
+    const nowIso = new Date().toISOString();
+    const updateExplanationStmt = db.prepare(`
+      UPDATE protected_questions
+      SET explanation = ?, updated_at = ?
+      WHERE id = ? AND subject = ?
+    `);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const [subject, byId] of Object.entries(
+        UPSTREAM_EXPLANATION_UPGRADE_2027_BY_SUBJECT
+      )) {
+        for (const [id, explanation] of Object.entries(byId)) {
+          updateExplanationStmt.run(explanation, nowIso, id, subject);
+        }
+      }
+      db.prepare('INSERT OR REPLACE INTO app_migrations (key, applied_at) VALUES (?, ?)').run(
+        'V3_3_12_UPSTREAM_EXPLANATION_UPGRADE_2788_2027', nowIso);
+      db.exec('COMMIT');
+      cachedQcReport = null;
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch { /* ignore rollback error */ }
+      throw err;
+    }
+  }
+
   seededForDb.add(db);
 }
 
@@ -1696,6 +1826,9 @@ export function getProtectedQuestionsByIds(
 
 export function getQuestionBankAggregateStats(db: DatabaseSync): QuestionBankAggregateStats {
   ensureProtectedQuestionBankSeeded(db);
+  // illustratedCount counts stored illustrations only (type set AND
+  // payload present). Do not port upstream's formula, which counted
+  // every math/science row regardless of a stored illustration.
   const totals = db
     .prepare(`
       SELECT
@@ -2622,8 +2755,10 @@ export function revalidateProtectedQuestionsAdmin(
   questionId?: string
 ): { report: AcademicQcSummaryReport; updatedQuestion?: ProtectedQuestion | null } {
   ensureProtectedQuestionBankSeeded(db);
+  // No row cap: the merged bank is 6,939 rows, so a LIMIT 5000 here
+  // silently skipped the tail of the bank in revalidation/QC reports.
   const rows = db
-    .prepare('SELECT * FROM protected_questions ORDER BY code ASC LIMIT 5000')
+    .prepare('SELECT * FROM protected_questions ORDER BY code ASC')
     .all() as unknown as ProtectedQuestionRow[];
   const questions = rows.map(rowToProtectedQuestion);
   const audit = runAcademicQualityControlAudit(questions);
@@ -2667,8 +2802,10 @@ export function getOrComputeAcademicQcReport(db: DatabaseSync, forceRefresh = fa
   ensureProtectedQuestionBankSeeded(db);
   if (cachedQcReport && !forceRefresh) return cachedQcReport;
 
+  // No row cap: the merged bank is 6,939 rows, so a LIMIT 5000 here
+  // silently skipped the tail of the bank in revalidation/QC reports.
   const rows = db
-    .prepare('SELECT * FROM protected_questions ORDER BY code ASC LIMIT 5000')
+    .prepare('SELECT * FROM protected_questions ORDER BY code ASC')
     .all() as unknown as ProtectedQuestionRow[];
   const questions = rows.map(rowToProtectedQuestion);
   const audit = runAcademicQualityControlAudit(questions);

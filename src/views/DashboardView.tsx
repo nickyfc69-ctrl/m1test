@@ -71,6 +71,7 @@ import {
   loadArenaProfile,
 } from '../lib/gameArenaEngine';
 import { fetchEconomyMe, loadCachedEconomy } from '../lib/economyClient';
+import { useDailyPretestStatus } from '../components/DailyPretestGate';
 
 interface DashboardViewProps {
   db: AppDatabase;
@@ -157,7 +158,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const p3Report = useMemo(() => computeP3MasteryReport(db), [db]);
   const planOverview = buildStudyPlanOverview(db);
   const today = getBangkokDateKey();
-  const dailyDoneToday = db.dailyPretest.lastCompletedDate === today;
+  // Server status is authoritative: once today's Daily Pretest is passed,
+  // never invite a redo from a stale local record.
+  const { status: dailyPretestStatus } = useDailyPretestStatus(!isAdminRole);
+  const dailyDoneToday =
+    db.dailyPretest.lastCompletedDate === today || Boolean(dailyPretestStatus?.passed);
   const dueReviewCount = getDueReviewEntries(db.wrongBook).length;
   const unmasteredWrongCount = Object.values(db.wrongBook).filter((w) => !w.mastered).length;
   const weakTopics = analytics.topicStats.filter((t) => t.status === 'weak');

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowDownLeft,
@@ -29,6 +29,11 @@ import {
   adminFetchUserActivityDetail,
 } from '../lib/activityMonitorClient';
 import { formatDateTimeTh } from '../lib/storageEngine';
+import {
+  isSnapshotStaleWhileOnline,
+  nextMonitorPollDelayMs,
+  snapshotAgeLabel,
+} from '../lib/snapshotFreshness';
 
 interface AdminActivityMonitorPanelProps {
   managedUsers: AuthUser[];
@@ -187,14 +192,24 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
   const [activeSnapshotIdx, setActiveSnapshotIdx] = useState(0);
   const [lightboxSnapshot, setLightboxSnapshot] = useState<UserScreenSnapshotRecord | null>(null);
 
-  const loadOverview = useCallback(async (silent = false) => {
+  const pollFailuresRef = useRef(0);
+  const [pollDelaySec, setPollDelaySec] = useState(60);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const loadOverview = useCallback(async (silent = false): Promise<boolean> => {
     if (!silent) setLoading(true);
     setErrorMsg(null);
     try {
       const data = await adminFetchActivityOverview();
       setOverview(data);
+      pollFailuresRef.current = 0;
+      setPollDelaySec(60);
+      return true;
     } catch (err) {
+      pollFailuresRef.current += 1;
+      setPollDelaySec(Math.round(nextMonitorPollDelayMs(pollFailuresRef.current) / 1000));
       setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลติดตามผู้ใช้งานได้');
+      return false;
     } finally {
       if (!silent) setLoading(false);
     }
@@ -218,16 +233,37 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
     void loadOverview(false);
   }, [loadOverview]);
 
+  // Lightened polling for the 512MB server: overview only every 60s
+  // (user detail/snapshots load on open + manual refresh, not per poll),
+  // exponential backoff to 300s on failures, paused while tab hidden.
   useEffect(() => {
     if (!autoRefresh) return;
-    const id = window.setInterval(() => {
-      void loadOverview(true);
-      if (selectedUserId) {
-        void loadUserDetail(selectedUserId);
-      }
-    }, 15_000);
+    let cancelled = false;
+    let timer = 0;
+    const schedule = () => {
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        if (document.visibilityState === 'hidden') {
+          schedule();
+          return;
+        }
+        void loadOverview(true).then(() => {
+          if (!cancelled) schedule();
+        });
+      }, nextMonitorPollDelayMs(pollFailuresRef.current));
+    };
+    schedule();
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [autoRefresh, loadOverview]);
+
+  // Tick so snapshot age labels stay honest between polls.
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
     return () => window.clearInterval(id);
-  }, [autoRefresh, loadOverview, loadUserDetail, selectedUserId]);
+  }, []);
 
   const openInspector = useCallback(
     (summary: AdminUserActivitySummary, initialTab: InspectorSubTab = 'timeline') => {
@@ -370,7 +406,9 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
             }`}
           >
             <Activity className="h-3.5 w-3.5" />
-            {autoRefresh ? 'อัปเดตอัตโนมัติทุก 15 วิ: เปิด' : 'อัปเดตอัตโนมัติ: ปิด'}
+            {autoRefresh
+              ? `อัปเดตอัตโนมัติทุก ${pollDelaySec} วิ: เปิด`
+              : 'อัปเดตอัตโนมัติ: ปิด'}
           </button>
           <button
             type="button"
@@ -527,10 +565,22 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                             <span className="truncate">
                               {triggerReasonLabel(u.latestSnapshot.triggerReason)} · {u.latestSnapshot.screenLabel}
                             </span>
-                            <span className="ml-2 shrink-0 tabular-nums text-slate-200">
-                              {formatDateTimeTh(u.latestSnapshot.capturedAt)}
+                            <span
+                              className="ml-2 shrink-0 tabular-nums text-slate-200"
+                              title={formatDateTimeTh(u.latestSnapshot.capturedAt)}
+                            >
+                              {snapshotAgeLabel(u.latestSnapshot.capturedAt, nowMs)}
                             </span>
                           </div>
+                          {isSnapshotStaleWhileOnline(
+                            u.liveStatus,
+                            u.latestSnapshot.capturedAt,
+                            nowMs
+                          ) && (
+                            <span className="absolute left-2 top-2 rounded-md bg-amber-500/90 px-2 py-0.5 text-[10px] font-bold text-white">
+                              ออนไลน์ · ภาพไม่อัปเดต
+                            </span>
+                          )}
                           <div className="absolute right-2 top-2 rounded-md bg-slate-900/70 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100">
                             <Maximize2 className="h-3.5 w-3.5" />
                           </div>
@@ -538,7 +588,11 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                       ) : (
                         <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-slate-400">
                           <Camera className="h-6 w-6" />
-                          <span className="text-[11px]">ยังไม่มีภาพหน้าจอล่าสุด</span>
+                          <span className="text-[11px]">
+                            {isSnapshotStaleWhileOnline(u.liveStatus, null, nowMs)
+                              ? 'ออนไลน์ · ยังไม่มีภาพหน้าจอ'
+                              : 'ยังไม่มีภาพหน้าจอล่าสุด'}
+                          </span>
                         </div>
                       )}
                     </div>
@@ -848,7 +902,8 @@ export const AdminActivityMonitorPanel: React.FC<AdminActivityMonitorPanelProps>
                         </span>
                       </div>
                       <div className="tabular-nums text-slate-500">
-                        บันทึกเมื่อ {formatDateTimeTh(activeSnapshot.capturedAt)} · ขนาดจอ{' '}
+                        {snapshotAgeLabel(activeSnapshot.capturedAt, nowMs)} · บันทึกเมื่อ{' '}
+                        {formatDateTimeTh(activeSnapshot.capturedAt)} · ขนาดจอ{' '}
                         {activeSnapshot.viewportWidth}×{activeSnapshot.viewportHeight}
                       </div>
                     </div>

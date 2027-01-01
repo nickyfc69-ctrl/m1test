@@ -10,6 +10,8 @@ import {
   MailCheck,
   RefreshCw,
   LogOut,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import { AuthUser } from '../types/auth';
 import {
@@ -35,6 +37,39 @@ interface AuthViewProps {
 }
 
 type AuthTab = 'login' | 'register' | 'recovery';
+
+/** Password input with show/hide toggle (eye button, Thai aria-labels). */
+const PasswordField: React.FC<{
+  value: string;
+  onChange: (value: string) => void;
+  autoComplete: string;
+  inputClassName: string;
+}> = ({ value, onChange, autoComplete, inputClassName }) => {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="relative">
+      <input
+        required
+        type={visible ? 'text' : 'password'}
+        autoComplete={autoComplete}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="••••••••"
+        className={`${inputClassName} pr-11`}
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((v) => !v)}
+        aria-label={visible ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+        aria-pressed={visible}
+        title={visible ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+        className="absolute right-1 top-1/2 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+      >
+        {visible ? <EyeOff className="h-[18px] w-[18px]" /> : <Eye className="h-[18px] w-[18px]" />}
+      </button>
+    </div>
+  );
+};
 
 export const AuthView: React.FC<AuthViewProps> = ({
   initialPendingState,
@@ -488,14 +523,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">รหัสผ่าน</label>
-                  <input
-                    required
-                    type="password"
-                    autoComplete="current-password"
+                  <PasswordField
                     value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder="••••••••"
-                    className="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]"
+                    onChange={setLoginPassword}
+                    autoComplete="current-password"
+                    inputClassName="mt-1 min-h-[42px] w-full rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-[#0F4C81]"
                   />
                 </div>
 
@@ -643,14 +675,11 @@ export const AuthView: React.FC<AuthViewProps> = ({
                 <label className="block text-xs font-semibold text-slate-700">
                   รหัสผ่าน (อย่างน้อย 6 ตัวอักษร ตั้งแบบจำง่ายได้)
                 </label>
-                <input
-                  required
-                  type="password"
-                  autoComplete="new-password"
+                <PasswordField
                   value={regPassword}
-                  onChange={(e) => setRegPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
+                  onChange={setRegPassword}
+                  autoComplete="new-password"
+                  inputClassName="mt-1 min-h-[40px] w-full rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
                 />
               </div>
 

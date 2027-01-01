@@ -66,6 +66,16 @@ import {
 import { StructuredQuestionWidget } from './StructuredQuestionWidget';
 import { EnglishAudioBar } from './EnglishAudioBar';
 import { ExplanationModeBox } from './ExplanationModeBox';
+import {
+  REASONING_OUTCOME_LABELS,
+  buildReasoningOptions,
+  classifyReasoningOutcome,
+  isReasoningChoiceEligible,
+  resolveReasoningCorrect,
+  summarizeReasoningOutcomes,
+} from '../lib/reasoningChoice';
+import type { ReasoningOption } from '../lib/reasoningChoice';
+import { ReasoningChoicePanel, ReasoningSummaryStrip } from './ReasoningChoicePanel';
 
 interface ExamRunnerProps {
   session: ExamSession;
@@ -930,6 +940,15 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       if (latest.isPaused || latest.status !== 'in_progress' || !currentQId || !currentQuestion) return;
       const curAtt = latest.attempts[currentQId];
       if (!curAtt) return;
+      // Reasoning-choice lock (Daily Pretest): once the method is picked the
+      // answer for that question is final, so the pick cannot be gamed.
+      if (
+        latest.mode === 'daily_pretest' &&
+        latest.reasoningChoices?.[currentQId] &&
+        isReasoningChoiceEligible(latest.mode, currentQuestion)
+      ) {
+        return;
+      }
       // Anti-switch lock: in instant-reveal practice modes, lock answer once revealed so kids cannot toggle to the green answer
       if (isQuestionLockedAfterReveal(latest, currentQId)) {
         const qNum = latest.currentIndex + 1;
@@ -949,7 +968,13 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
         typeof currentQuestion.correctIndex === 'number';
       const localCorrect = isOfflinePractice ? choiceIdx === currentQuestion.correctIndex : null;
       // เสียงประกอบ: โหมดสอบจริงใช้เสียงคลิกเบา ๆ เท่านั้น (ไม่รั่วเฉลย) โหมดฝึกเฉลยทันทีมีเสียงถูก/ผิด ปิดได้จากปุ่มเสียงในลานเกม
-      if (localCorrect === true) playCorrectChime(1);
+      // Reasoning-choice step: defer correct/wrong audio until the method
+      // is picked, otherwise the sound itself would leak the reveal.
+      const reasoningPending =
+        isReasoningChoiceEligible(latest.mode, currentQuestion) &&
+        !latest.reasoningChoices?.[currentQId];
+      if (reasoningPending) playClickSound();
+      else if (localCorrect === true) playCorrectChime(1);
       else if (localCorrect === false) playWrongBuzz();
       else playClickSound();
 
@@ -1072,6 +1097,14 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     const curAtt = latest.attempts[currentQId];
     if (!curAtt) return;
     if (isQuestionLockedAfterReveal(latest, currentQId)) return;
+    // Reasoning-choice lock (Daily Pretest): answer final after method pick.
+    if (
+      latest.mode === 'daily_pretest' &&
+      latest.reasoningChoices?.[currentQId] &&
+      isReasoningChoiceEligible(latest.mode, questionMap.get(currentQId))
+    ) {
+      return;
+    }
     const cleaned = textDraft.trim();
     if (!cleaned) return;
     resetIdleTimer();
@@ -1130,6 +1163,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
     }
   }, [
     currentQId,
+    questionMap,
     textDraft,
     secureMode,
     revealedHintStep,
@@ -1492,6 +1526,32 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
       );
     }).length;
     const wrongCount = Math.max(0, session.totalQuestions - session.score - grayCount);
+    // Reasoning-choice summary (practice / Daily Pretest only)
+    const reasoningSummaryItems =
+      session.mode === 'practice' || session.mode === 'daily_pretest'
+        ? session.questionIds.flatMap((qId) => {
+            const record = session.reasoningChoices?.[qId];
+            const qObj = questionMap.get(qId);
+            const att = session.attempts[qId];
+            if (!record || !qObj || !att) return [];
+            const reasoningCorrect = resolveReasoningCorrect(
+              qObj,
+              `${session.id}:${qId}`,
+              record
+            );
+            if (reasoningCorrect === null) return [];
+            const answerCorrect =
+              att.firstAttempt?.isCorrect ??
+              session.revealedAnswers?.[qId]?.isCorrect ??
+              att.isCorrect ??
+              false;
+            return [{ answerCorrect: Boolean(answerCorrect), reasoningCorrect }];
+          })
+        : [];
+    const reasoningSummary =
+      reasoningSummaryItems.length > 0
+        ? summarizeReasoningOutcomes(reasoningSummaryItems)
+        : null;
 
     return (
       <div className="space-y-6">
@@ -1690,6 +1750,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
           )}
         </div>
 
+        {reasoningSummary && <ReasoningSummaryStrip {...reasoningSummary} />}
+
         <FiveColumnResultTable session={session} questionMap={questionMap} />
       </div>
     );
@@ -1797,12 +1859,77 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
   // Server-authorized revealed answer detail (ONLY populated in non-secure modes AFTER answering)
   const revealedForCurrent = !secureMode ? session.revealedAnswers?.[currentQId] : undefined;
+
+  // Reasoning-choice step (practice / daily_pretest only): the reveal —
+  // feedback colours, explanation and correct/wrong audio — stays hidden
+  // until the student picks a method, so nothing hints the answer.
+  const reasoningEligibleCurrent = isReasoningChoiceEligible(session.mode, currentQuestion);
+  const reasoningRecordCurrent = session.reasoningChoices?.[currentQId];
+  const reasoningBlocksReveal = reasoningEligibleCurrent && !reasoningRecordCurrent;
+  const reasoningOptionsCurrent = reasoningEligibleCurrent
+    ? buildReasoningOptions(currentQuestion, `${session.id}:${currentQId}`)
+    : [];
+  const hasRealAnswerCurrent = Boolean(
+    currentAttempt.selectedIndex !== null ||
+      Boolean(currentAttempt.textAnswer) ||
+      hasStructuredAnswerValue(currentAttempt.structuredAnswer)
+  );
+  const showReasoningPanel = Boolean(
+    reasoningEligibleCurrent &&
+      hasRealAnswerCurrent &&
+      session.status === 'in_progress' &&
+      // Practice: panel until method chosen (then outcome badge in the
+      // feedback box). Daily Pretest: panel stays so the pick is visible;
+      // correctness is never revealed before submission.
+      (!reasoningRecordCurrent || session.mode === 'daily_pretest')
+  );
+  const reasoningCorrectCurrent = reasoningRecordCurrent
+    ? resolveReasoningCorrect(
+        currentQuestion,
+        `${session.id}:${currentQId}`,
+        reasoningRecordCurrent
+      )
+    : null;
+  const reasoningOutcomeCurrent =
+    reasoningCorrectCurrent !== null && revealedForCurrent
+      ? classifyReasoningOutcome(
+          currentAttempt.firstAttempt?.isCorrect ?? revealedForCurrent.isCorrect,
+          reasoningCorrectCurrent
+        )
+      : null;
+
+  const handleSelectReasoning = (option: ReasoningOption) => {
+    if (idleLockedTriggeredRef.current || isLocked || session.isPaused) return;
+    // Practice: once the reveal is visible the method pick is final.
+    if (session.mode === 'practice' && reasoningRecordCurrent && revealedForCurrent) return;
+    resetIdleTimer();
+    const updated: ExamSession = {
+      ...session,
+      reasoningChoices: {
+        ...(session.reasoningChoices ?? {}),
+        [currentQId]: {
+          optionId: option.id,
+          templateId: option.templateId,
+          chosenAt: new Date().toISOString(),
+        },
+      },
+    };
+    triggerAutoSave(updated, 'บันทึกวิธีคิดแล้ว');
+    // Reveal audio now that the method is picked (practice only — Daily
+    // Pretest must not leak correctness, so it only clicks).
+    if (session.mode === 'practice' && revealedForCurrent) {
+      if (revealedForCurrent.isCorrect) playCorrectChime(1);
+      else playWrongBuzz();
+    } else {
+      playClickSound();
+    }
+  };
+
   const showInstantFeedback = Boolean(
     isPracticeInstant &&
       revealedForCurrent &&
-      (currentAttempt.selectedIndex !== null ||
-        Boolean(currentAttempt.textAnswer) ||
-        hasStructuredAnswerValue(currentAttempt.structuredAnswer))
+      hasRealAnswerCurrent &&
+      !reasoningBlocksReveal
   );
   const isAnswerLockedAfterReveal = Boolean(
     isPracticeInstant &&
@@ -2013,15 +2140,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
   }
 
   return (
-    <div className="space-y-5">
-      {/* Compact Sticky Exam Toolbar */}
-      <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="max-w-full space-y-3 overflow-x-clip pb-2 sm:space-y-5 lg:pb-0">
+      {/* Compact Sticky Exam Toolbar: sticks under the app header on
+          mobile/tablet so timer + submit stay reachable; desktop static */}
+      <div className="sticky top-14 z-20 rounded-xl border border-slate-200 bg-white/95 px-3 py-2 shadow-sm backdrop-blur sm:px-4 sm:py-3 lg:static lg:shadow-none">
+        <div className="flex flex-nowrap items-center justify-between gap-2 sm:flex-wrap sm:gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span className="font-semibold text-slate-900">{session.title}</span>
+              <span className="max-w-[38vw] truncate font-semibold text-slate-900 sm:max-w-none">{session.title}</span>
               {secureMode && (
-                <span className="inline-flex items-center gap-1 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#0F4C81]">
+                <span className="hidden items-center gap-1 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#0F4C81] sm:inline-flex">
                   <ShieldCheck className="h-3 w-3" />
                   โหมดสอบปลอดภัย
                 </span>
@@ -2031,7 +2159,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 ข้อ {session.currentIndex + 1}/{session.totalQuestions}
               </span>
               <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums">
+              <span className="hidden font-mono tabular-nums sm:inline">
                 ตอบแล้ว {answeredCount}/{session.totalQuestions}
               </span>
               {saveStatus.label && (
@@ -2053,10 +2181,10 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-nowrap items-center gap-1.5 sm:flex-wrap sm:gap-2">
             {/* Phase 6 Clear Timer Group: Actual Elapsed Time vs Recommended Target Time vs Total Remaining Time */}
             <div
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
+              className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums sm:inline-flex ${
                 overTargetTime
                   ? 'border-amber-300 bg-amber-50 text-amber-900'
                   : 'border-slate-200 bg-slate-50 text-slate-800'
@@ -2073,14 +2201,14 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             </div>
 
             <div
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs font-medium text-slate-600 tabular-nums"
+              className="hidden items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs font-medium text-slate-600 tabular-nums md:inline-flex"
               title="เวลาแนะนำสำหรับข้อนี้ (Recommended Target Time — ไม่ใช่เวลาตัดข้อ)"
             >
               <span>เวลาแนะนำ {formatSeconds(targetPerQ)}</span>
             </div>
 
             <div
-              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-1.5 font-mono text-xs font-semibold text-[#0F4C81] tabular-nums"
+              className="hidden items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-1.5 font-mono text-xs font-semibold text-[#0F4C81] tabular-nums sm:inline-flex"
               title="เวลาทำข้อสอบจริงสะสมทั้งหมด (Active Working Time)"
             >
               <Clock className="h-3.5 w-3.5" />
@@ -2089,7 +2217,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
             {(!secureMode || (session.pausedDurationSec ?? 0) > 0) && (
               <div
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
+                className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums md:inline-flex ${
                   session.isPaused
                     ? 'border-amber-400 bg-amber-100 text-amber-950'
                     : (session.pausedDurationSec ?? 0) > 0
@@ -2121,7 +2249,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
 
             {/* 5-Minute Inactivity Countdown Badge */}
             <div
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
+              className={`${isLocked || idleRemainingSec <= 60 ? 'inline-flex' : 'hidden sm:inline-flex'} items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
                 isLocked || idleRemainingSec <= 60
                   ? 'border-red-300 bg-red-50 text-red-700'
                   : 'border-slate-200 bg-slate-50 text-slate-700'
@@ -2141,7 +2269,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
             {secureMode && (
               <>
                 <div
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
+                  className={`${strictViolationsCount >= 1 ? 'inline-flex' : 'hidden sm:inline-flex'} items-center gap-1.5 rounded-lg border px-2.5 py-1.5 font-mono text-xs font-semibold tabular-nums ${
                     strictViolationsCount >= 2
                       ? 'border-red-300 bg-red-50 text-red-700'
                       : strictViolationsCount >= 1
@@ -2161,7 +2289,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                     type="button"
                     disabled={isLocked}
                     onClick={() => void handleToggleFullscreen()}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 disabled:opacity-50 whitespace-nowrap"
+                    className="hidden min-h-[38px] items-center gap-1.5 rounded-lg border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-[#0F4C81] hover:bg-sky-100 disabled:opacity-50 whitespace-nowrap sm:inline-flex"
                     title="กลับเข้าสู่โหมดเต็มจอ"
                   >
                     <Maximize2 className="h-3.5 w-3.5" />
@@ -2178,7 +2306,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   type="button"
                   disabled={isLocked}
                   onClick={handleTogglePause}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                  className="hidden min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap sm:inline-flex"
                 >
                   {session.isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
                   {session.isPaused ? 'ทำต่อ' : 'หยุดเวลา'}
@@ -2188,7 +2316,7 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                   type="button"
                   disabled={isLocked}
                   onClick={handleSaveAndExit}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap"
+                  className="hidden min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 whitespace-nowrap sm:inline-flex"
                 >
                   <Save className="h-3.5 w-3.5" />
                   พักไว้ก่อน
@@ -2785,6 +2913,24 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </span>
               </div>
 
+              {/* Reasoning-choice step: pick the method before the reveal
+                  (practice + Daily Pretest only, never strict exam/PvP) */}
+              {showReasoningPanel && (
+                <div className="mt-5">
+                  <ReasoningChoicePanel
+                    options={reasoningOptionsCurrent}
+                    selectedOptionId={reasoningRecordCurrent?.optionId ?? null}
+                    onSelect={handleSelectReasoning}
+                    disabled={isLocked || session.isPaused || isSubmitting}
+                    note={
+                      session.mode === 'daily_pretest'
+                        ? 'ข้อไหนคือวิธีคิดที่ตรงกับที่คุณใช้ตอบข้อนี้? เลือกวิธีคิดแล้วคำตอบข้อนี้จะล็อก (เปลี่ยนคำตอบไม่ได้) และเฉลยจะแสดงหลังส่งชุดเท่านั้น — ไม่หักคะแนน'
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
+
               {/* Instant Explanation in Practice / Learning / Weak / Wrong / Adaptive Mode (Server-Revealed ONLY) */}
               {showInstantFeedback && revealedForCurrent && (
                 <div
@@ -2827,6 +2973,23 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                         {currentAttempt.firstAttempt.isCorrect ? 'ถูก' : 'ผิด'})
                       </span>
                     )}
+                    {reasoningOutcomeCurrent && (
+                      <span
+                        className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                          reasoningOutcomeCurrent === 'known'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : reasoningOutcomeCurrent === 'guessed'
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'bg-red-100 text-red-800'
+                        }`}
+                        title="ผลจากขั้นเลือกวิธีคิดก่อนดูเฉลย"
+                      >
+                        วิธีคิด: {REASONING_OUTCOME_LABELS[reasoningOutcomeCurrent]}
+                        {reasoningOutcomeCurrent === 'guessed'
+                          ? ' — ตอบถูกแต่วิธีคิดยังไม่ตรง ควรทบทวนข้อนี้'
+                          : ''}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-2.5">
                     <ExplanationModeBox
@@ -2861,8 +3024,8 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 </div>
               )}
 
-              {/* Bottom Navigation */}
-              <div className="mt-6 flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
+              {/* Bottom Navigation: sticky thumb bar on mobile, static on desktop */}
+              <div className="sticky bottom-0 z-20 -mx-1 mt-6 flex items-center justify-between gap-3 border-t border-slate-100 bg-white/95 px-1 pb-[env(safe-area-inset-bottom)] pt-3 backdrop-blur sm:static sm:mx-0 sm:bg-transparent sm:px-0 sm:pb-0 sm:pt-4 sm:backdrop-blur-none">
                 <button
                   type="button"
                   disabled={session.currentIndex === 0}
@@ -2958,7 +3121,16 @@ export const ExamRunner: React.FC<ExamRunnerProps> = ({
                 );
                 const isGray = Boolean(att && (att.isUnknown || att.skipped));
                 const flagged = att?.flagged;
-                const rev = !secureMode ? session.revealedAnswers?.[qId] : undefined;
+                // Reasoning-choice: hide correct/wrong tile colours until
+                // the method for that question has been picked.
+                const rev =
+                  !secureMode &&
+                  !(
+                    isReasoningChoiceEligible(session.mode, qObj) &&
+                    !session.reasoningChoices?.[qId]
+                  )
+                    ? session.revealedAnswers?.[qId]
+                    : undefined;
 
                 const ansBadge =
                   att?.selectedIndex !== null && att?.selectedIndex !== undefined

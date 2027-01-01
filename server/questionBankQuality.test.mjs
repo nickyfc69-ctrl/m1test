@@ -14,10 +14,12 @@ const rows = db.prepare('SELECT * FROM protected_questions ORDER BY subject,id')
 const norm = (s) => String(s || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 const subjects = [...new Set(rows.map((r) => r.subject))];
 
-check('total 6000', rows.length === 6000, `got ${rows.length}`);
+// 6,000 ours + 939 upstream merge (2027-01-01) = 6,939.
+check('total 6939', rows.length === 6939, `got ${rows.length}`);
+const EXPECTED_BY_SUBJECT = { math: 1269, science: 1184, english: 1160, thai: 1118, social: 1123, aptitude: 1085 };
 for (const subj of subjects) {
   const rs = rows.filter((r) => r.subject === subj);
-  check(`${subj} 1000`, rs.length === 1000, `got ${rs.length}`);
+  check(`${subj} ${EXPECTED_BY_SUBJECT[subj]}`, rs.length === EXPECTED_BY_SUBJECT[subj], `got ${rs.length}`);
   const pos = [0, 0, 0, 0];
   let severe = 0, bias = 0, explMissing = 0, hintMissing = 0;
   for (const r of rs) {
@@ -32,8 +34,10 @@ for (const subj of subjects) {
     if (!r.hint?.trim()) hintMissing++;
     if (ch.length !== 4 || ch.some((c) => !String(c).trim())) check(`${r.id} choices valid`, false);
   }
-  // position balance: every slot within 225-275 (target 250)
-  check(`${subj} answer positions balanced ${pos.join('/')}`, pos.every((p) => p >= 225 && p <= 275));
+  // position balance: every slot within 8% of an even quarter
+  const quarter = rs.length / 4;
+  check(`${subj} answer positions balanced ${pos.join('/')}`,
+    pos.every((p) => p >= quarter * 0.92 && p <= quarter * 1.08));
   console.log(`  ${subj}: pos=${pos.join('/')} lengthBias=${bias} severe=${severe}`);
   if (subj === 'social') check('social length bias <= 10', bias <= 10, `got ${bias}`);
   check(`${subj} severe length bias <= 5`, severe <= 5, `got ${severe}`);

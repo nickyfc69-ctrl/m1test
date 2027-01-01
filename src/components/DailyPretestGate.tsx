@@ -22,6 +22,21 @@ import {
   submitDailyPretest,
 } from '../lib/dailyPretestClient';
 import { QuestionIllustration } from './QuestionIllustration';
+import type { ReasoningChoiceRecord } from '../types/exam';
+import {
+  buildReasoningOptions,
+  isReasoningChoiceEligible,
+  resolveReasoningCorrect,
+  summarizeReasoningOutcomes,
+} from '../lib/reasoningChoice';
+import type { ReasoningOption, ReasoningQuestionLike } from '../lib/reasoningChoice';
+import { ReasoningChoicePanel, ReasoningSummaryStrip } from './ReasoningChoicePanel';
+import { MathText } from './MathText';
+import { playClickSound, playCorrectChime, playWrongBuzz } from '../lib/gameSoundFx';
+
+function pretestQuestionLike(q: DailyPretestQuestion): ReasoningQuestionLike {
+  return { subject: q.subject, question: q.questionText };
+}
 
 /** Poll today's Daily Pretest status (students only; null when exempt/unknown). */
 export function useDailyPretestStatus(enabled: boolean): {
@@ -257,6 +272,11 @@ export const DailyPretestRunner: React.FC<{ onStatusChange?: () => void }> = ({
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [questions, setQuestions] = useState<DailyPretestQuestion[]>([]);
   const [answers, setAnswers] = useState<Record<string, number>>({});
+  // Reasoning-choice picks per question (method before seeing the answer;
+  // stored without any correctness flag, summary derived after submit)
+  const [reasoningChoices, setReasoningChoices] = useState<
+    Record<string, ReasoningChoiceRecord>
+  >({});
   const [result, setResult] = useState<DailyPretestSubmitResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -271,6 +291,7 @@ export const DailyPretestRunner: React.FC<{ onStatusChange?: () => void }> = ({
     setError(null);
     setResult(null);
     setAnswers({});
+    setReasoningChoices({});
     try {
       const res = await startDailyPretest();
       setSessionId(res.sessionId);
@@ -292,6 +313,8 @@ export const DailyPretestRunner: React.FC<{ onStatusChange?: () => void }> = ({
       setResult(res);
       setStatus(res.status);
       setPhase('RESULT');
+      if (res.passed) playCorrectChime(1);
+      else playWrongBuzz();
       onStatusChange?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'ส่งคำตอบไม่สำเร็จ');
@@ -300,6 +323,27 @@ export const DailyPretestRunner: React.FC<{ onStatusChange?: () => void }> = ({
   }, [answers, onStatusChange, sessionId]);
 
   const answeredCount = Object.keys(answers).length;
+  // Answered reasoning-eligible questions still missing a method pick.
+  // The set cannot be submitted (so answers cannot be seen) until every
+  // eligible question has a method chosen.
+  const reasoningPendingCount = questions.filter(
+    (q) =>
+      answers[q.id] !== undefined &&
+      isReasoningChoiceEligible('daily_pretest', pretestQuestionLike(q)) &&
+      !reasoningChoices[q.id]
+  ).length;
+
+  const handleSelectReasoning = (questionId: string, option: ReasoningOption) => {
+    playClickSound();
+    setReasoningChoices((prev) => ({
+      ...prev,
+      [questionId]: {
+        optionId: option.id,
+        templateId: option.templateId,
+        chosenAt: new Date().toISOString(),
+      },
+    }));
+  };
 
   if (phase === 'LOADING') {
     return (
@@ -350,13 +394,18 @@ export const DailyPretestRunner: React.FC<{ onStatusChange?: () => void }> = ({
             <div className="mt-3 grid gap-2 sm:grid-cols-2">
               {q.choices.map((choice, ci) => {
                 const selected = answers[q.id] === ci;
+                // Answer locks once the reasoning method is picked.
+                const lockedByReasoning = Boolean(reasoningChoices[q.id]);
                 return (
                   <button
                     key={ci}
                     type="button"
-                    disabled={phase === 'SUBMITTING'}
-                    onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: ci }))}
-                    className={`min-h-[44px] rounded-xl border-2 px-3 py-2 text-left text-sm font-semibold transition-colors ${
+                    disabled={phase === 'SUBMITTING' || lockedByReasoning}
+                    onClick={() => {
+                      playClickSound();
+                      setAnswers((prev) => ({ ...prev, [q.id]: ci }));
+                    }}
+                    className={`min-h-[44px] rounded-xl border-2 px-3 py-2 text-left text-sm font-semibold transition-colors disabled:cursor-not-allowed ${
                       selected
                         ? 'border-indigo-600 bg-indigo-50 text-indigo-900'
                         : 'border-slate-200 bg-white text-slate-800 hover:border-indigo-300'
@@ -367,12 +416,32 @@ export const DailyPretestRunner: React.FC<{ onStatusChange?: () => void }> = ({
                 );
               })}
             </div>
+            {answers[q.id] !== undefined &&
+              isReasoningChoiceEligible('daily_pretest', pretestQuestionLike(q)) && (
+                <div className="mt-3">
+                  <ReasoningChoicePanel
+                    compact
+                    options={buildReasoningOptions(
+                      pretestQuestionLike(q),
+                      `${sessionId ?? 'daily'}:${q.id}`
+                    )}
+                    selectedOptionId={reasoningChoices[q.id]?.optionId ?? null}
+                    onSelect={(option) => handleSelectReasoning(q.id, option)}
+                    disabled={phase === 'SUBMITTING'}
+                    note="ข้อไหนคือวิธีคิดที่ตรงกับที่คุณใช้ตอบข้อนี้? เลือกวิธีคิดแล้วคำตอบข้อนี้จะล็อก (เปลี่ยนคำตอบไม่ได้) เฉลยจะแสดงหลังส่งชุดเท่านั้น — ไม่หักคะแนน"
+                  />
+                </div>
+              )}
           </div>
         ))}
 
         <button
           type="button"
-          disabled={phase === 'SUBMITTING' || answeredCount < questions.length}
+          disabled={
+            phase === 'SUBMITTING' ||
+            answeredCount < questions.length ||
+            reasoningPendingCount > 0
+          }
           onClick={() => void submit()}
           className="min-h-[48px] w-full rounded-xl bg-slate-900 px-5 py-3 text-sm font-bold text-white hover:bg-slate-800 disabled:opacity-50"
         >
@@ -380,7 +449,9 @@ export const DailyPretestRunner: React.FC<{ onStatusChange?: () => void }> = ({
             ? 'กำลังตรวจคำตอบ...'
             : answeredCount < questions.length
               ? `ตอบให้ครบก่อนส่ง (เหลือ ${questions.length - answeredCount} ข้อ)`
-              : 'ส่งคำตอบ Daily Pretest'}
+              : reasoningPendingCount > 0
+                ? `เลือกวิธีคิดให้ครบก่อนส่ง (เหลือ ${reasoningPendingCount} ข้อ)`
+                : 'ส่งคำตอบ Daily Pretest'}
         </button>
       </div>
     );
@@ -431,6 +502,25 @@ export const DailyPretestRunner: React.FC<{ onStatusChange?: () => void }> = ({
           )}
         </div>
 
+        {(() => {
+          const byId = new Map(questions.map((q) => [q.id, q]));
+          const items = result.review.flatMap((item) => {
+            const q = byId.get(item.id);
+            const record = reasoningChoices[item.id];
+            if (!q || !record) return [];
+            const reasoningCorrect = resolveReasoningCorrect(
+              pretestQuestionLike(q),
+              `${sessionId ?? 'daily'}:${item.id}`,
+              record
+            );
+            if (reasoningCorrect === null) return [];
+            return [{ answerCorrect: item.correct, reasoningCorrect }];
+          });
+          return items.length > 0 ? (
+            <ReasoningSummaryStrip {...summarizeReasoningOutcomes(items)} />
+          ) : null;
+        })()}
+
         <div className="space-y-3">
           {result.review.map((item, i) => (
             <div key={item.id} className="rounded-2xl border border-slate-200 bg-white p-4">
@@ -444,16 +534,24 @@ export const DailyPretestRunner: React.FC<{ onStatusChange?: () => void }> = ({
                   <div className="text-xs font-semibold text-indigo-700">
                     ข้อ {i + 1} · {item.subjectLabel}
                   </div>
-                  <p className="text-sm font-semibold text-slate-900">{item.questionText}</p>
+                  <p className="text-sm font-semibold text-slate-900">
+                    <MathText text={item.questionText} />
+                  </p>
                   <p className="mt-1 text-sm text-slate-700">
-                    คำตอบที่ถูก: {item.choices[item.correctIndex] ?? '-'}
-                    {!item.correct && item.selectedIndex !== null
-                      ? ` · คุณตอบ: ${item.choices[item.selectedIndex] ?? '-'}`
-                      : ''}
+                    คำตอบที่ถูก:{' '}
+                    <MathText text={item.choices[item.correctIndex] ?? '-'} />
+                    {!item.correct && item.selectedIndex !== null ? (
+                      <>
+                        {' · คุณตอบ: '}
+                        <MathText text={item.choices[item.selectedIndex] ?? '-'} />
+                      </>
+                    ) : (
+                      ''
+                    )}
                   </p>
                   {item.explanationTh && (
                     <p className="mt-1 text-sm leading-relaxed text-slate-600">
-                      {item.explanationTh}
+                      <MathText text={item.explanationTh} />
                     </p>
                   )}
                 </div>
@@ -461,6 +559,25 @@ export const DailyPretestRunner: React.FC<{ onStatusChange?: () => void }> = ({
             </div>
           ))}
         </div>
+      </div>
+    );
+  }
+
+  // Passed today: no redo invite and no stale set — just the passed state.
+  // (Upstream rev.05 adapted: a passed Daily must not invite another run.)
+  if (status?.passed) {
+    return (
+      <div className="mx-auto max-w-2xl rounded-2xl border border-emerald-200 bg-emerald-50 p-6 text-center sm:p-8">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-600">
+          <CheckCircle2 className="h-8 w-8" />
+        </div>
+        <h2 className="mt-4 text-xl font-bold text-slate-900">
+          ผ่าน Daily Pretest วันนี้แล้ว
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed text-slate-600">
+          {statusText(status)} · ทำข้อสอบอื่นและเล่นเกมได้ตามปกติ
+          พรุ่งนี้ชุดใหม่จะเปิดให้ทำอีกครั้ง
+        </p>
       </div>
     );
   }

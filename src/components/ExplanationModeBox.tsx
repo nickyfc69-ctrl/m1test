@@ -25,6 +25,7 @@ import {
   subscribeShowStepTranslations,
 } from '../lib/explanationFormatter';
 import type { QuestionTranslationPack, StepTranslation } from '../lib/stepTranslator';
+import { MathText } from './MathText';
 
 interface ExplanationModeBoxProps {
   explanation: string;
@@ -319,9 +320,11 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
                 </span>
                 <div className="min-w-0 flex-1 text-xs leading-relaxed text-slate-800 sm:text-sm">
                   <div className="font-semibold text-slate-900">
-                    ขั้นที่ {st.stepNumber}: {st.title}
+                    ขั้นที่ {st.stepNumber}: <MathText text={st.title} />
                   </div>
-                  <p className="mt-0.5 text-slate-700">{st.body}</p>
+                  <p className="mt-0.5 text-slate-700">
+                    <MathText text={st.body} />
+                  </p>
                   {showTranslations && (
                     <StepTranslationBlock
                       stepNumber={st.stepNumber}
@@ -357,7 +360,9 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-900">
               <div className="flex items-center gap-2 font-semibold">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
-                <span>สรุปคำตอบที่ถูกต้อง: {stepData.answerSummary}</span>
+                <span>
+                  สรุปคำตอบที่ถูกต้อง: <MathText text={stepData.answerSummary} />
+                </span>
               </div>
               {showTranslations && stepData.answerTranslationTh && (
                 <div className="mt-1 pl-6 text-[11px] font-medium text-emerald-800">
@@ -380,7 +385,9 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
 
           <div className="rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-slate-800">
             <div className="mb-1 text-xs font-bold text-slate-900">คำอธิบายเฉลยฉบับเต็ม</div>
-            <p className="whitespace-pre-line">{detailedData.fullExplanation}</p>
+            <p className="whitespace-pre-line">
+              <MathText text={detailedData.fullExplanation} />
+            </p>
           </div>
 
           {/* Step-by-step translation breakdown inside Detailed mode */}
@@ -397,7 +404,7 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
                     className="rounded-md border border-slate-100 bg-slate-50/60 px-2.5 py-1.5 text-xs"
                   >
                     <div className="font-semibold text-slate-800">
-                      ขั้นที่ {st.stepNumber}: {st.body}
+                      ขั้นที่ {st.stepNumber}: <MathText text={st.body} />
                     </div>
                     <StepTranslationBlock
                       stepNumber={st.stepNumber}
@@ -414,7 +421,7 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
               <Lightbulb className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0F4C81]" />
               <div>
                 <span className="font-semibold">หลักการสำคัญ: </span>
-                {detailedData.coreConcept}
+                <MathText text={detailedData.coreConcept} />
               </div>
             </div>
           )}
@@ -423,7 +430,7 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
             <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-950">
               <div>
                 <span className="font-semibold text-emerald-900">คำตอบที่ถูกต้อง: </span>
-                {detailedData.correctAnswerText}
+                <MathText text={detailedData.correctAnswerText} />
               </div>
               {showTranslations && detailedData.correctAnswerTranslationTh && (
                 <div className="mt-1 text-[11px] font-medium text-emerald-800">
@@ -440,7 +447,9 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
               </div>
               <ul className="mt-1 list-disc space-y-0.5 pl-4">
                 {detailedData.distractorNotes.map((item, idx) => (
-                  <li key={idx}>{item}</li>
+                  <li key={idx}>
+                    <MathText text={item} />
+                  </li>
                 ))}
               </ul>
             </div>
@@ -461,7 +470,9 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
         <div className="space-y-2.5 rounded-lg border border-amber-200 bg-amber-50/50 p-3 text-xs leading-relaxed text-slate-800 sm:text-sm">
           <div className="flex items-start gap-2 font-semibold text-amber-950">
             <Smile className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <span>{grade1Data.storyIntro}</span>
+            <span>
+              <MathText text={grade1Data.storyIntro} />
+            </span>
           </div>
 
           <ul className="space-y-2 pl-1">
@@ -470,7 +481,9 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
                 key={step.stepNumber}
                 className="rounded-lg border border-amber-200/70 bg-white px-3 py-2 text-slate-800"
               >
-                <div>{step.text}</div>
+                <div>
+                  <MathText text={step.text} />
+                </div>
                 {showTranslations && (
                   <StepTranslationBlock
                     stepNumber={step.stepNumber}
@@ -486,7 +499,9 @@ export const ExplanationModeBox: React.FC<ExplanationModeBoxProps> = ({
             <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 sm:text-sm">
               <div className="flex items-center gap-2 font-bold">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
-                <span>{grade1Data.answerBox}</span>
+                <span>
+                  <MathText text={grade1Data.answerBox} />
+                </span>
               </div>
               {showTranslations && grade1Data.answerTranslationTh && (
                 <div className="mt-1 pl-6 text-[11px] font-medium text-emerald-800">
